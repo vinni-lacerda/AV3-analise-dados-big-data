@@ -1,7 +1,9 @@
 # Privacidade, Ética e Limites de Interpretação
 
-**Projeto:** Smart Cities — Análise de Empregos Formais no Turismo (2025)  
-**Referência:** Issue 10 (`#11` — `[Documentação] Registrar privacidade, ética e limites de interpretação`)  
+**Projeto:** Smart Cities — Análise de Empregos Formais no Turismo (2025)
+
+**Referência:** Issue 10 (`#11` — `[Documentação] Registrar privacidade, ética e limites de interpretação`)
+
 **Fonte oficial:** Microdados da RAIS Turismo 2025 (Coordenação-Geral de Dados e Informações — CGDI / Ministério do Turismo)
 
 ---
