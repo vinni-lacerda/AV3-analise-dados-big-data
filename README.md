@@ -156,6 +156,32 @@ O projeto React está em `frontend/` e utiliza Next.js:
 - **Banco SQLite gerado:** `dados/turismo.db` (ignorado no versionamento via `.gitignore`).
 - **Relatório JSON gerado:** `docs/indicadores_turismo_2025.json` (contém a validação de integridade e os resultados das 8 perguntas do MVP).
 
+### Projeção sazonal de chegadas internacionais
+
+A análise usa os 48 meses completos de janeiro de 2022 a dezembro de 2025. O indicador soma o campo `Chegadas` dos registros oficiais de entrada no Brasil, abrangendo todos os países de residência e vias de acesso. O recorte termina em dezembro de 2025 para comparar anos completos. [Base do Ministério do Turismo, sob licença ODbL](https://dados.turismo.gov.br/pt_BR/dataset/chegada-de-turistas-internacionais)
+
+Baixe os CSVs de 2022 a 2025 na fonte, salve-os como `2022.csv`, `2023.csv`, `2024.csv` e `2025.csv` na pasta `dados/` e execute na raiz do repositório. O comando usa apenas a biblioteca padrão do Python.
+
+```bash
+python backend/previsao_chegadas.py dados/2022.csv dados/2023.csv dados/2024.csv dados/2025.csv --saida docs/previsao_chegadas_2022_2025.json
+```
+
+O script lê um arquivo por ano e respeita a agregação publicada pelo MTur. Algumas linhas têm dimensões visíveis idênticas. A soma das linhas publicadas reproduziu os totais nacionais de 3.630.031 em 2022, 5.908.341 em 2023, 6.773.619 em 2024 e 9.287.196 em 2025. [Anuário Estatístico do Turismo, tabela 1.1](https://www.gov.br/turismo/pt-br/anuario-estatistico-2025.pdf/) · [Atlas Socioeconômico do Rio Grande do Sul](https://atlassocioeconomico.rs.gov.br/estrutura-turistica)
+
+O teste reserva outubro a dezembro de 2025 e usa apenas o histórico disponível até setembro de 2025 para gerar as três estimativas. A referência é o mesmo mês do ano anterior.
+
+| Mês avaliado | Referência | Estimado | Realizado | Erro absoluto |
+|---|---|---:|---:|---:|
+| Out/2025 | Out/2024 | 508.738 | 587.312 | 78.574 |
+| Nov/2025 | Nov/2024 | 560.732 | 704.159 | 143.427 |
+| Dez/2025 | Dez/2024 | 806.478 | 896.488 | 90.010 |
+
+O erro absoluto médio (MAE) foi de **104.003,67 chegadas por mês**, calculado por `(78.574 + 143.427 + 90.010) / 3`. O teste subestimou os três meses. Em 2025, o volume anual cresceu 37,1% sobre 2024, e o método repete o patamar do ano anterior. [Balanço da Secretaria de Comunicação Social](https://www.gov.br/secom/pt-br/acompanhe-a-secom/noticias/2026/11/brasil-amplia-presenca-no-mercado-internacional-e-registra-recordes-no-turismo)
+
+O JSON inclui o histórico observado, a tabela de avaliação e a projeção de janeiro a março de 2026 a partir do corte em dezembro de 2025. O recorte observado tem todos os meses. Se um novo recorte tiver lacunas, o script registra esses meses com `null` e calcula o MAE apenas quando há valores observado e estimado para comparar. [Série e avaliação em JSON](docs/previsao_chegadas_2022_2025.json)
+
+Use a projeção para antecipar períodos em que pode ser necessário reforçar o atendimento nos pontos de entrada. Revise o volume previsto com dados recentes do ponto de entrada antes de dimensionar equipes. O MAE descreve apenas o trimestre testado, e a série nacional mede entradas no país.
+
 ### ▶️ Como executar o frontend
 
 É necessário ter o **Node.js 20.9 ou superior** instalado. No terminal, acesse a pasta do frontend, instale as dependências e inicie o servidor de desenvolvimento:
