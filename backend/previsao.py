@@ -60,31 +60,24 @@ def gerar_previsao_naive_sazonal(
 
     mapa_valores = {(item["ano"], item["mes"]): item["total_admissoes"] for item in serie}
     ultimo = serie[-1]
-    return projetar_meses(mapa_valores, (ultimo["ano"], ultimo["mes"]), horizonte)
+    ano_atual = ultimo["ano"]
+    mes_atual = ultimo["mes"]
 
-
-def deslocar_mes(periodo: tuple[int, int], meses: int) -> tuple[int, int]:
-    ano, mes = periodo
-    ano_alvo, mes_alvo = divmod(ano * 12 + mes - 1 + meses, 12)
-    return ano_alvo, mes_alvo + 1
-
-
-def projetar_meses(
-    historico: dict[tuple[int, int], int],
-    ultimo_mes: tuple[int, int],
-    horizonte: int,
-) -> list[dict[str, Any]]:
-    """Projeta a partir de um corte fixo, usando o valor de 12 meses antes."""
     previsoes: list[dict[str, Any]] = []
-    for passo in range(1, horizonte + 1):
-        ano, mes = deslocar_mes(ultimo_mes, passo)
-        ano_ref = ano - 1
+    for _ in range(horizonte):
+        mes_atual += 1
+        if mes_atual > 12:
+            mes_atual = 1
+            ano_atual += 1
+
+        ano_ref = ano_atual - 1
+        previsto = mapa_valores.get((ano_ref, mes_atual))
         previsoes.append(
             {
-                "ano": ano,
-                "mes": mes,
-                "previsto": historico.get((ano_ref, mes)),
-                "referencia": f"{mes:02d}/{ano_ref}",
+                "ano": ano_atual,
+                "mes": mes_atual,
+                "previsto": previsto,
+                "referencia": f"{mes_atual:02d}/{ano_ref}",
             }
         )
 
@@ -96,9 +89,6 @@ def executar_backtesting(serie: list[dict[str, int]]) -> list[dict[str, Any]]:
     Avalia o modelo naive sazonal em ordem estritamente temporal:
     compara apenas meses que têm uma observação no mesmo mês do ano anterior.
     """
-    if len(serie) < 24:
-        return []
-
     mapa_valores = {(item["ano"], item["mes"]): item["total_admissoes"] for item in serie}
     comparacoes: list[dict[str, Any]] = []
     for atual in serie:
@@ -119,10 +109,10 @@ def executar_backtesting(serie: list[dict[str, int]]) -> list[dict[str, Any]]:
     return comparacoes
 
 
-def calcular_mae(comparacoes: list[dict[str, Any]]) -> float:
-    """Calcula o Erro Absoluto Médio (MAE) na unidade da série."""
+def calcular_mae(comparacoes: list[dict[str, Any]]) -> float | None:
+    """Calcula o Erro Absoluto Médio (MAE) em número de admissões."""
     if not comparacoes:
-        return 0.0
+        return None
     total_erro = sum(int(item["erro_absoluto"]) for item in comparacoes)
     return round(total_erro / len(comparacoes), 2)
 
@@ -168,8 +158,8 @@ def montar_resultado_previsao(
         None
         if comparacoes
         else (
-            "A avaliação requer pelo menos 24 meses com dados e uma comparação possível "
-            "com o mesmo mês do ano anterior."
+            "A avaliação requer pelo menos um mês observado com dados para o mesmo mês "
+            "do ano anterior."
         )
     )
 

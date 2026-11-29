@@ -1,0 +1,244 @@
+{
+  "disponivel": true,
+  "origem_dados": "csv_real",
+  "metodo": "Naive sazonal (mesmo mês do ano anterior)",
+  "horizonte_meses": 3,
+  "anos_disponiveis": [
+    2024,
+    2025
+  ],
+  "serie_observada": [
+    {
+      "ano": 2024,
+      "mes": 1,
+      "total_admissoes": 51644
+    },
+    {
+      "ano": 2024,
+      "mes": 2,
+      "total_admissoes": 55525
+    },
+    {
+      "ano": 2024,
+      "mes": 3,
+      "total_admissoes": 60400
+    },
+    {
+      "ano": 2024,
+      "mes": 4,
+      "total_admissoes": 63485
+    },
+    {
+      "ano": 2024,
+      "mes": 5,
+      "total_admissoes": 63112
+    },
+    {
+      "ano": 2024,
+      "mes": 6,
+      "total_admissoes": 65577
+    },
+    {
+      "ano": 2024,
+      "mes": 7,
+      "total_admissoes": 73784
+    },
+    {
+      "ano": 2024,
+      "mes": 8,
+      "total_admissoes": 84036
+    },
+    {
+      "ano": 2024,
+      "mes": 9,
+      "total_admissoes": 89262
+    },
+    {
+      "ano": 2024,
+      "mes": 10,
+      "total_admissoes": 102907
+    },
+    {
+      "ano": 2024,
+      "mes": 11,
+      "total_admissoes": 117879
+    },
+    {
+      "ano": 2024,
+      "mes": 12,
+      "total_admissoes": 111939
+    },
+    {
+      "ano": 2025,
+      "mes": 1,
+      "total_admissoes": 52782
+    },
+    {
+      "ano": 2025,
+      "mes": 2,
+      "total_admissoes": 63321
+    },
+    {
+      "ano": 2025,
+      "mes": 3,
+      "total_admissoes": 59391
+    },
+    {
+      "ano": 2025,
+      "mes": 4,
+      "total_admissoes": 66006
+    },
+    {
+      "ano": 2025,
+      "mes": 5,
+      "total_admissoes": 67527
+    },
+    {
+      "ano": 2025,
+      "mes": 6,
+      "total_admissoes": 66981
+    },
+    {
+      "ano": 2025,
+      "mes": 7,
+      "total_admissoes": 76845
+    },
+    {
+      "ano": 2025,
+      "mes": 8,
+      "total_admissoes": 84610
+    },
+    {
+      "ano": 2025,
+      "mes": 9,
+      "total_admissoes": 93004
+    },
+    {
+      "ano": 2025,
+      "mes": 10,
+      "total_admissoes": 109238
+    },
+    {
+      "ano": 2025,
+      "mes": 11,
+      "total_admissoes": 112337
+    },
+    {
+      "ano": 2025,
+      "mes": 12,
+      "total_admissoes": 110092
+    }
+  ],
+  "previsoes": [
+    {
+      "ano": 2026,
+      "mes": 1,
+      "previsto": 52782,
+      "referencia": "01/2025"
+    },
+    {
+      "ano": 2026,
+      "mes": 2,
+      "previsto": 63321,
+      "referencia": "02/2025"
+    },
+    {
+      "ano": 2026,
+      "mes": 3,
+      "previsto": 59391,
+      "referencia": "03/2025"
+    }
+  ],
+  "backtesting": {
+    "disponivel": true,
+    "mae": 3281.67,
+    "total_meses_avaliados": 12,
+    "comparacoes": [
+      {
+        "ano": 2025,
+        "mes": 1,
+        "real": 52782,
+        "previsto": 51644,
+        "erro_absoluto": 1138
+      },
+      {
+        "ano": 2025,
+        "mes": 2,
+        "real": 63321,
+        "previsto": 55525,
+        "erro_absoluto": 7796
+      },
+      {
+        "ano": 2025,
+        "mes": 3,
+        "real": 59391,
+        "previsto": 60400,
+        "erro_absoluto": 1009
+      },
+      {
+        "ano": 2025,
+        "mes": 4,
+        "real": 66006,
+        "previsto": 63485,
+        "erro_absoluto": 2521
+      },
+      {
+        "ano": 2025,
+        "mes": 5,
+        "real": 67527,
+        "previsto": 63112,
+        "erro_absoluto": 4415
+      },
+      {
+        "ano": 2025,
+        "mes": 6,
+        "real": 66981,
+        "previsto": 65577,
+        "erro_absoluto": 1404
+      },
+      {
+        "ano": 2025,
+        "mes": 7,
+        "real": 76845,
+        "previsto": 73784,
+        "erro_absoluto": 3061
+      },
+      {
+        "ano": 2025,
+        "mes": 8,
+        "real": 84610,
+        "previsto": 84036,
+        "erro_absoluto": 574
+      },
+      {
+        "ano": 2025,
+        "mes": 9,
+        "real": 93004,
+        "previsto": 89262,
+        "erro_absoluto": 3742
+      },
+      {
+        "ano": 2025,
+        "mes": 10,
+        "real": 109238,
+        "previsto": 102907,
+        "erro_absoluto": 6331
+      },
+      {
+        "ano": 2025,
+        "mes": 11,
+        "real": 112337,
+        "previsto": 117879,
+        "erro_absoluto": 5542
+      },
+      {
+        "ano": 2025,
+        "mes": 12,
+        "real": 110092,
+        "previsto": 111939,
+        "erro_absoluto": 1847
+      }
+    ],
+    "observacao": null
+  }
+}

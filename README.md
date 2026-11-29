@@ -128,7 +128,7 @@ O projeto React está em `frontend/` e utiliza Next.js:
 ```
 ### ⚙️ Como executar o ETL e a análise de dados (Backend)
 
-1. **Baixar a base oficial:** acesse o [Portal de Dados Abertos do Ministério do Turismo](https://dados.turismo.gov.br/dataset/empregos-formais-no-turismo/resource/5bf8cead-e5e6-4391-8d37-c16f61a4ca90) e baixe o arquivo CSV da RAIS Turismo 2025 (`RAIS_Turismo_2025.csv`).
+1. **Baixar a base oficial:** extraia o arquivo `RAIS_Turismo_2025.csv` do ZIP publicado no Portal de Dados Abertos do Ministério do Turismo. [RAIS Turismo 2025](https://dados.turismo.gov.br/pt_PT/dataset/empregos-formais-no-turismo/resource/8aeb5b44-91e4-4762-8f1b-4285e6f44182)
 
 2. **Posicionar o arquivo:** salve o arquivo baixado dentro da pasta `dados/` na raiz do projeto com o nome `dados/RAIS_Turismo_2025.csv` (ou informe o caminho completo como argumento ao rodar o script).
 
@@ -156,31 +156,23 @@ O projeto React está em `frontend/` e utiliza Next.js:
 - **Banco SQLite gerado:** `dados/turismo.db` (ignorado no versionamento via `.gitignore`).
 - **Relatório JSON gerado:** `docs/indicadores_turismo_2025.json` (contém a validação de integridade e os resultados das 8 perguntas do MVP).
 
-### Projeção sazonal de chegadas internacionais
+### Projeção sazonal de admissões no turismo
 
-A análise usa os 48 meses completos de janeiro de 2022 a dezembro de 2025. O indicador soma o campo `Chegadas` dos registros oficiais de entrada no Brasil, abrangendo todos os países de residência e vias de acesso. O recorte termina em dezembro de 2025 para comparar anos completos. [Base do Ministério do Turismo, sob licença ODbL](https://dados.turismo.gov.br/pt_BR/dataset/chegada-de-turistas-internacionais)
+A previsão usa a mesma base SQLite dos indicadores de emprego formal. A série mensal conta admissões nos vínculos da RAIS Turismo que estavam ativos em 31 de dezembro do respectivo ano. Registros sem mês de admissão válido ficam fora da série. O MTur classifica a publicação de 2024 como consolidada e a de 2025 como parcial, o que pode afetar a comparação entre os anos. [Metadados da RAIS Turismo](https://dados.turismo.gov.br/pt_PT/dataset/empregos-formais-no-turismo)
 
-Baixe os CSVs de 2022 a 2025 na fonte, salve-os como `2022.csv`, `2023.csv`, `2024.csv` e `2025.csv` na pasta `dados/` e execute na raiz do repositório. O comando usa apenas a biblioteca padrão do Python.
+O método projeta, por padrão, os próximos três meses repetindo o valor observado no mesmo mês do ano anterior. Na avaliação temporal, cada mês realizado é comparado com o valor de 12 meses antes. O erro absoluto médio (MAE) é a média dos erros absolutos dos pares disponíveis, em admissões por mês. Meses sem referência ficam sem estimativa e sem comparação. Com dados de um único ano, é possível projetar os meses com referência sazonal e o MAE fica indisponível.
+
+Para reproduzir a avaliação de 2025, extraia os CSVs oficiais de 2024 e 2025 em `dados/`. Carregue ambos em um SQLite exclusivo para a avaliação, em separado do banco usado para os indicadores de 2025. Execute a partir de `backend/` após instalar as dependências. [RAIS Turismo 2024](https://dados.turismo.gov.br/pt_PT/dataset/empregos-formais-no-turismo/resource/5bf8cead-e5e6-4391-8d37-c16f61a4ca90)
 
 ```bash
-python backend/previsao_chegadas.py dados/2022.csv dados/2023.csv dados/2024.csv dados/2025.csv --saida docs/previsao_chegadas_2022_2025.json
+uv run python etl.py ../dados/RAIS_Turismo_2024.csv ../dados/turismo_previsao.db
+uv run python etl.py ../dados/RAIS_Turismo_2025.csv ../dados/turismo_previsao.db
+uv run python analise.py ../dados/turismo_previsao.db
 ```
 
-O script lê um arquivo por ano e respeita a agregação publicada pelo MTur. Algumas linhas têm dimensões visíveis idênticas. A soma das linhas publicadas reproduziu os totais nacionais de 3.630.031 em 2022, 5.908.341 em 2023, 6.773.619 em 2024 e 9.287.196 em 2025. [Anuário Estatístico do Turismo, tabela 1.1](https://www.gov.br/turismo/pt-br/anuario-estatistico-2025.pdf/) · [Atlas Socioeconômico do Rio Grande do Sul](https://atlassocioeconomico.rs.gov.br/estrutura-turistica)
+O comando da análise regrava o relatório de indicadores e o JSON da aba **Previsão sazonal**. A avaliação dos 12 meses de 2025, usando como referência os mesmos meses de 2024, teve MAE de **3.281,67 admissões por mês**. O painel exibe o MAE do recorte avaliado selecionado, que pode conter menos de 12 meses. [Série observada, avaliação e projeção em JSON](frontend/public/previsao_sazonal.json)
 
-O teste reserva outubro a dezembro de 2025 e usa apenas o histórico disponível até setembro de 2025 para gerar as três estimativas. A referência é o mesmo mês do ano anterior.
-
-| Mês avaliado | Referência | Estimado | Realizado | Erro absoluto |
-|---|---|---:|---:|---:|
-| Out/2025 | Out/2024 | 508.738 | 587.312 | 78.574 |
-| Nov/2025 | Nov/2024 | 560.732 | 704.159 | 143.427 |
-| Dez/2025 | Dez/2024 | 806.478 | 896.488 | 90.010 |
-
-O erro absoluto médio (MAE) foi de **104.003,67 chegadas por mês**, calculado por `(78.574 + 143.427 + 90.010) / 3`. O teste subestimou os três meses. Em 2025, o volume anual cresceu 37,1% sobre 2024, e o método repete o patamar do ano anterior. [Balanço da Secretaria de Comunicação Social](https://www.gov.br/secom/pt-br/acompanhe-a-secom/noticias/2026/11/brasil-amplia-presenca-no-mercado-internacional-e-registra-recordes-no-turismo)
-
-O JSON inclui o histórico observado, a tabela de avaliação e a projeção de janeiro a março de 2026 a partir do corte em dezembro de 2025. O recorte observado tem todos os meses. Se um novo recorte tiver lacunas, o script registra esses meses com `null` e calcula o MAE apenas quando há valores observado e estimado para comparar. [Série e avaliação em JSON](docs/previsao_chegadas_2022_2025.json)
-
-Use a projeção para antecipar períodos em que pode ser necessário reforçar o atendimento nos pontos de entrada. Revise o volume previsto com dados recentes do ponto de entrada antes de dimensionar equipes. O MAE descreve apenas o trimestre testado, e a série nacional mede entradas no país.
+Use a projeção como referência inicial para planejar períodos de recrutamento e verifique se mudanças de cobertura ou de atividade podem explicar diferenças entre os anos.
 
 ### ▶️ Como executar o frontend
 
