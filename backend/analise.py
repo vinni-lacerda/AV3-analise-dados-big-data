@@ -6,7 +6,7 @@ from typing import Any
 from previsao import analisar_previsao_sazonal
 import polars as pl
 from sqlalchemy import create_engine, event
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, URL
 
 MESES_NOMES = {
     1: "Janeiro",
@@ -29,10 +29,18 @@ def conectar(caminho_db: Path) -> Connection:
     if not caminho_db.exists():
         raise FileNotFoundError(f"Banco SQLite não encontrado: {caminho_db}")
 
-    engine = create_engine(f"sqlite:///{caminho_db.resolve().as_posix()}")
+    url = URL.create(
+        "sqlite",
+        database=caminho_db.resolve().as_uri(),
+        query={"mode": "ro", "uri": "true"},
+    )
+    engine = create_engine(url)
 
     @event.listens_for(engine, "connect")
     def _configurar_sqlite(dbapi_conexao, _registro) -> None:
+        dbapi_conexao.create_function(
+            "dobrar_caixa", 1, lambda texto: texto.casefold() if texto else "",
+        )
         cursor = dbapi_conexao.cursor()
         try:
             cursor.execute("PRAGMA query_only = ON;")
@@ -42,7 +50,11 @@ def conectar(caminho_db: Path) -> Connection:
         finally:
             cursor.close()
 
-    return engine.connect()
+    try:
+        return engine.connect()
+    except Exception:
+        engine.dispose()
+        raise
 
 
 def _consultar(

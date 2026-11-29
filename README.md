@@ -174,6 +174,10 @@ O comando da análise regrava o relatório de indicadores e o JSON da aba **Prev
 
 Use a projeção como referência inicial para planejar períodos de recrutamento e verifique se mudanças de cobertura ou de atividade podem explicar diferenças entre os anos.
 
+### API de indicadores
+
+A API de leitura consulta o SQLite do ETL e disponibiliza filtros, indicadores do Explorador, tabela e CSV agregados, resultados das perguntas de negócio e previsão sazonal. Veja os comandos de execução, o contrato das rotas e a configuração de acesso no [guia da API](docs/api-indicadores.md).
+
 ### ▶️ Como executar o frontend
 
 É necessário ter o **Node.js 20.9 ou superior** instalado. No terminal, acesse a pasta do frontend, instale as dependências e inicie o servidor de desenvolvimento:

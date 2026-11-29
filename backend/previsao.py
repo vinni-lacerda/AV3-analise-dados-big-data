@@ -2,34 +2,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from indicadores import contar_admissoes
+
 
 def obter_serie_mensal(conexao: Any) -> list[dict[str, int]]:
     """Extrai apenas os meses cobertos pela série mensal de admissões a partir de empregos_turismo."""
-    contagens_rows = conexao.exec_driver_sql(
-        """
-        SELECT
-            ano_referencia AS ano,
-            mes_admissao AS mes,
-            COUNT(*) AS total_admissoes
-        FROM empregos_turismo
-        WHERE ano_referencia IS NOT NULL
-          AND mes_admissao BETWEEN 1 AND 12
-        GROUP BY ano_referencia, mes_admissao
-        ORDER BY ano_referencia ASC, mes_admissao ASC
-        """
-    ).fetchall()
-
-    if not contagens_rows:
-        return []
-
-    return [
-        {
-            "ano": int(row[0]),
-            "mes": int(row[1]),
-            "total_admissoes": int(row[2]),
-        }
-        for row in contagens_rows
-    ]
+    return contar_admissoes(conexao)
 
 
 def gerar_serie_mock_fallback() -> list[dict[str, int]]:
