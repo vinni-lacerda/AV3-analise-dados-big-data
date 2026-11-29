@@ -1,549 +1,517 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Search, Download, Database, BarChart3, HelpCircle, Eye, X, CheckCircle2, AlertCircle,
-  Edit3, Save, RotateCcw, SlidersHorizontal, Code2, ChevronLeft, ChevronRight, ChevronDown,
-  ArrowUp, ArrowDown, ArrowUpDown, Menu
+  AlertCircle, BarChart3, ChevronDown, ChevronLeft, ChevronRight, Database,
+  Download, HelpCircle, Menu, RotateCcw, Search,
 } from 'lucide-react';
-import {
-  ACTS_OFICIAIS, SCHEMA_COLUMNS, MESES_NOMES, MOCK_TOURISM_DATA, INITIAL_QUESTIONS,
-  formatCurrency, formatNumber
-} from '../data/raisTourism';
 import ForecastSection from './ForecastSection';
+import { apiUrl, getApiErrorMessage, readApiResponse } from '../lib/api';
+import { INITIAL_QUESTIONS, SCHEMA_COLUMNS } from '../data/raisTourism';
 
-/* ------------------------------------------------------------------ */
-/* Design tokens                                                       */
-/* ink = teal-950 · lagoon = teal-700 · sun = amber-300 · peak = orange-500 */
-/* paper = #EEF3F1                                                      */
-/* ------------------------------------------------------------------ */
-const FONTS = `
+interface ApiMetadata {
+  fonte: string;
+  unidade: string;
+  anos: number[];
+  ufs: { uf_codigo: string; uf_nome: string }[];
+  regioes: { regiao_codigo: string; regiao_nome: string }[];
+  atividades: { act_codigo: string; act_nome: string }[];
+  sexos: string[];
+  escolaridades: string[];
+}
+
+interface Indicators {
+  periodo: { ano: number; mes_inicio: number; mes_fim: number };
+  unidade: string;
+  total_admissoes: number;
+  serie_mensal: { mes: number; total_admissoes: number }[];
+}
+
+interface Summary {
+  total_vinculos: number;
+  remuneracao_media_reais: number | null;
+  municipio_destaque: {
+    municipio_nome: string;
+    uf_nome: string;
+    total_vinculos: number;
+  } | null;
+  por_act: {
+    act_codigo: string;
+    act_nome: string;
+    total_vinculos: number;
+    remuneracao_media_reais: number | null;
+  }[];
+}
+
+interface GroupedRow {
+  municipio_codigo: string;
+  municipio_nome: string;
+  uf_codigo: string;
+  uf_nome: string;
+  act_codigo: string;
+  act_nome: string;
+  total_vinculos: number;
+  remuneracao_media_reais: number | null;
+}
+
+interface GroupedTable {
+  pagina: number;
+  por_pagina: number;
+  total_grupos: number;
+  itens: GroupedRow[];
+}
+
+type QuestionId = `q${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8}`;
+type SortKey = 'municipio' | 'uf' | 'act' | 'vinculos' | 'remuneracao';
+
+const MONTHS = [
+  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
+];
+const SHORT_MONTHS = [
+  'Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun',
+  'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez',
+];
+const FONT_STYLES = `
 @import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Figtree:wght@400..700&display=swap');
 .obs{font-family:'Figtree',system-ui,sans-serif;font-variant-numeric:tabular-nums}
 .obs .display{font-family:'Bricolage Grotesque','Figtree',sans-serif;letter-spacing:-0.02em}
-@keyframes obs-drawer{from{transform:translateX(24px);opacity:0}to{transform:none;opacity:1}}
-.obs-drawer{animation:obs-drawer .22s ease-out}
-@media (prefers-reduced-motion:reduce){.obs-drawer{animation:none}}
 `;
+const inputClass = 'mt-1 w-full rounded-md border border-teal-800 bg-teal-900/70 px-3 py-2 text-sm text-white focus:border-amber-300 focus:outline-none focus:ring-1 focus:ring-amber-300 [&>option]:text-teal-950';
 
-const sideInput =
-  'w-full rounded-md bg-teal-900/70 border border-teal-800 px-3 py-2 text-sm text-white placeholder:text-teal-400 ' +
-  'focus:outline-none focus:border-amber-300 focus:ring-1 focus:ring-amber-300 [&>option]:text-teal-950';
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="block">
-      <span className="mb-1 block text-xs font-medium text-teal-200">{label}</span>
-      {children}
-    </label>
-  );
+function formatNumber(value: number): string {
+  return new Intl.NumberFormat('pt-BR').format(value);
 }
 
-function SectionTitle({ title, hint, right }: { title: string; hint?: string; right?: React.ReactNode }) {
+function formatCurrency(value: number | null): string {
+  if (value === null) return 'Indisponível';
+  return new Intl.NumberFormat('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  }).format(value);
+}
+
+const QUESTION_FIELD_LABELS: Record<string, string> = {
+  municipio_nome: 'Município',
+  uf_nome: 'Estado',
+  total_empregos: 'Vínculos de emprego',
+  percentual_nacional: 'Participação no total nacional',
+  mes_nome: 'Mês',
+  mes_admissao: 'Mês de admissão',
+  total_admissoes: 'Admissões',
+  posicao: 'Posição no ranking',
+  vinculos_remunerados_dezembro: 'Vínculos com remuneração válida',
+  remuneracao_media_reais: 'Remuneração média',
+  remuneracao_mediana_reais: 'Remuneração mediana',
+  massa_salarial_dezembro_reais: 'Massa salarial em dezembro',
+  cnae_subclasse: 'Subclasse CNAE',
+  act_nome: 'Atividade característica do turismo',
+  atividade_nome: 'Atividade econômica',
+  total_mulheres: 'Vínculos ocupados por mulheres',
+  percentual_mulheres: 'Participação das mulheres',
+  total_trabalhadores: 'Trabalhadores neste nível',
+  total_cidade: 'Total de trabalhadores no município',
+  escolaridade_mais_comum: 'Escolaridade mais comum',
+  percentual_na_cidade: 'Participação no município',
+  total_atividade: 'Total de trabalhadores na atividade',
+  percentual_na_atividade: 'Participação na atividade',
+  indice_oportunidade: 'Índice de oportunidade',
+};
+
+const MONTH_NAMES = [
+  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
+];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function humanizeFieldName(field: string): string {
+  return QUESTION_FIELD_LABELS[field] ??
+    field.replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toLocaleUpperCase('pt-BR'));
+}
+
+function formatQuestionValue(field: string, value: unknown): string {
+  if (value === null || value === undefined || value === '') return '—';
+  if (field === 'mes_admissao' && typeof value === 'number') {
+    return MONTH_NAMES[value - 1] ?? `Mês ${value}`;
+  }
+  if (typeof value === 'number') {
+    if (/reais|remuneracao|massa_salarial/.test(field)) return formatCurrency(value);
+    if (/percentual|indice_oportunidade/.test(field)) {
+      return `${new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 2 }).format(value)}%`;
+    }
+    if (field === 'posicao') return `#${formatNumber(value)}`;
+    return formatNumber(value);
+  }
+  if (typeof value === 'boolean') return value ? 'Sim' : 'Não';
+  return String(value);
+}
+
+function questionSections(result: unknown): { title: string; rows: Record<string, unknown>[] }[] {
+  const sectionName = (name: string) => ({
+    por_cidade: 'Por município',
+    por_atividade: 'Por atividade econômica',
+  }[name] ?? humanizeFieldName(name));
+
+  if (Array.isArray(result)) {
+    return [{
+      title: 'Resultados',
+      rows: result.filter(isRecord),
+    }];
+  }
+  if (!isRecord(result)) return [];
+
+  const sections = Object.entries(result)
+    .filter((entry): entry is [string, unknown[]] => Array.isArray(entry[1]))
+    .map(([name, values]) => ({
+      title: sectionName(name),
+      rows: values.filter(isRecord),
+    }));
+
+  return sections.length > 0
+    ? sections
+    : [{ title: 'Resultado', rows: [result] }];
+}
+
+function QuestionResultView({ result }: { result: unknown }) {
+  const sections = questionSections(result);
+  if (sections.length === 0 || sections.every((section) => section.rows.length === 0)) {
+    return (
+      <p role="status" className="rounded-md bg-white p-4 text-sm text-teal-800">
+        A análise não encontrou resultados para apresentar.
+      </p>
+    );
+  }
+
   return (
-    <div className="flex flex-wrap items-end justify-between gap-3 border-t-2 border-teal-950 pt-3">
-      <div>
-        <h2 className="display text-xl font-semibold text-teal-950">{title}</h2>
-        {hint && <p className="mt-0.5 max-w-xl text-sm text-teal-800/80">{hint}</p>}
-      </div>
-      {right}
+    <div className="space-y-5">
+      {sections.map((section) => (
+        <section key={section.title} aria-label={section.title} className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <h3 className="font-semibold text-teal-950">{section.title}</h3>
+            <span className="rounded-full bg-teal-950/5 px-2.5 py-1 text-xs font-medium text-teal-800">
+              {section.rows.length > 5
+                ? `5 primeiros de ${formatNumber(section.rows.length)} resultados`
+                : `${formatNumber(section.rows.length)} ${section.rows.length === 1 ? 'resultado' : 'resultados'}`}
+            </span>
+          </div>
+          {section.rows.length === 0 ? (
+            <p className="rounded-md bg-white p-4 text-sm text-teal-700">
+              Não há itens nesta categoria.
+            </p>
+          ) : (
+            <ol className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              {section.rows.slice(0, 5).map((row, index) => {
+                const title = typeof row.municipio_nome === 'string'
+                  ? `${row.municipio_nome}${row.uf_nome ? ` (${row.uf_nome})` : ''}`
+                  : typeof row.atividade_nome === 'string'
+                    ? row.atividade_nome
+                    : typeof row.act_nome === 'string'
+                      ? row.act_nome
+                      : typeof row.cnae_subclasse === 'string'
+                        ? row.cnae_subclasse
+                        : `Resultado ${index + 1}`;
+                const details = Object.entries(row).filter(([field, value]) =>
+                  value !== null && value !== undefined &&
+                  !['municipio_codigo', 'act_codigo', 'municipio_nome', 'uf_nome', 'atividade_nome', 'act_nome', 'cnae_subclasse'].includes(field),
+                );
+
+                return (
+                  <li
+                    key={`${section.title}-${index}`}
+                    className="rounded-lg border border-teal-950/10 bg-white p-4 shadow-sm"
+                  >
+                    <div className="flex items-start gap-3">
+                      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-teal-950 text-sm font-bold text-amber-300">
+                        {index + 1}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <h4 className="font-semibold leading-snug text-teal-950">{title}</h4>
+                        {typeof row.atividade_nome === 'string' && typeof row.municipio_nome === 'string' && (
+                          <p className="mt-1 text-xs text-teal-700">{row.atividade_nome}</p>
+                        )}
+                        {typeof row.act_nome === 'string' &&
+                          typeof row.atividade_nome === 'string' &&
+                          row.act_nome !== row.atividade_nome && (
+                            <p className="mt-1 text-xs text-teal-700">{row.act_nome}</p>
+                          )}
+                        {typeof row.cnae_subclasse === 'string' && title !== row.cnae_subclasse && (
+                          <p className="mt-1 text-xs text-teal-700">CNAE: {row.cnae_subclasse}</p>
+                        )}
+                      </div>
+                    </div>
+                    {details.length > 0 && (
+                      <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-teal-950/10 pt-3">
+                        {details.map(([field, value]) => (
+                          <div key={field} className="min-w-0">
+                            <dt className="text-xs leading-snug text-teal-700">{humanizeFieldName(field)}</dt>
+                            <dd className="mt-0.5 break-words text-sm font-semibold text-teal-950">
+                              {formatQuestionValue(field, value)}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                    )}
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+        </section>
+      ))}
     </div>
   );
 }
 
 export default function ObservatoryDashboard() {
-  // Navegação principal
-  const [activeTab, setActiveTab] = useState('explorer'); // 'explorer' | 'qa' | 'forecast'
-  const [showFilters, setShowFilters] = useState(false); // só layout (mobile)
-
-  // Estados de Filtro
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedRegiao, setSelectedRegiao] = useState('Todas');
-  const [selectedUF, setSelectedUF] = useState('Todas');
-  const [selectedACT, setSelectedACT] = useState('Todas');
-  const [selectedMes, setSelectedMes] = useState('Todos');
-  const [selectedSexo, setSelectedSexo] = useState('Todos');
-  const [selectedEscolaridade, setSelectedEscolaridade] = useState('Todas');
-
-  // Estados da Tabela
-  const [sortConfig, setSortConfig] = useState({ key: 'Id', direction: 'asc' });
-  const [currentPage, setCurrentPage] = useState(1);
-  const [rowsPerPage, setRowsPerPage] = useState(10);
-  const [showAllColumns, setShowAllColumns] = useState(false);
-  const [selectedRow, setSelectedRow] = useState<any>(null);
-  const [showSchemaModal, setShowSchemaModal] = useState(false);
-
-  // Estados das perguntas (Persistência em localStorage)
-  type QaNote = {
-    answer: string;
-    query: string;
-    status: 'pending' | 'answered';
-    updatedAt: string | null;
-  };
-
-  const [qaNotes, setQaNotes] = useState<Record<string, QaNote>>(() => {
-    try {
-      if (typeof window !== 'undefined') {
-        const saved = window.localStorage.getItem('turismo_rais_2025_qa');
-        if (saved) {
-          const storedNotes = JSON.parse(saved);
-          const notes: Record<string, QaNote> = {};
-          INITIAL_QUESTIONS.forEach((question: any) => {
-            const storedNote = storedNotes[question.id];
-            notes[question.id] = storedNote
-              ? {
-                  ...storedNote,
-                  query: storedNote.updatedAt ? storedNote.query : question.defaultQuery
-                }
-              : {
-                  answer: question.defaultAnswer,
-                  query: question.defaultQuery,
-                  status: 'pending',
-                  updatedAt: null
-                };
-          });
-          return notes;
-        }
-      }
-    } catch (e) {
-      console.error('Erro ao ler localStorage:', e);
-    }
-    const init: Record<string, QaNote> = {};
-    INITIAL_QUESTIONS.forEach((q: any) => {
-      init[q.id] = {
-        answer: q.defaultAnswer,
-        query: q.defaultQuery,
-        status: 'pending',
-        updatedAt: null
-      };
-    });
-    return init;
-  });
-
-  const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
-  const [draftAnswer, setDraftAnswer] = useState('');
-  const [draftQuery, setDraftQuery] = useState('');
-  const [expandedQuestionIds, setExpandedQuestionIds] = useState<Record<string, boolean>>({
-    q1: true, q2: true, q3: false, q4: false, q5: false, q6: false, q7: false, q8: false
-  });
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'explorer' | 'questions' | 'forecast'>('explorer');
+  const [showFilters, setShowFilters] = useState(false);
+  const [metadata, setMetadata] = useState<ApiMetadata | null>(null);
+  const [metadataLoading, setMetadataLoading] = useState(true);
+  const [metadataError, setMetadataError] = useState<string | null>(null);
+  const [indicators, setIndicators] = useState<Indicators | null>(null);
+  const [summary, setSummary] = useState<Summary | null>(null);
+  const [dataLoading, setDataLoading] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
+  const [retryVersion, setRetryVersion] = useState(0);
+  const [year, setYear] = useState<number | null>(null);
+  const [monthStart, setMonthStart] = useState(1);
+  const [monthEnd, setMonthEnd] = useState(12);
+  const [activityCode, setActivityCode] = useState('');
+  const [search, setSearch] = useState('');
+  const [ufCode, setUfCode] = useState('');
+  const [regionCode, setRegionCode] = useState('');
+  const [sex, setSex] = useState('');
+  const [education, setEducation] = useState('');
+  const [groupedTable, setGroupedTable] = useState<GroupedTable | null>(null);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [sortKey, setSortKey] = useState<SortKey>('vinculos');
+  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
+  const [questionResults, setQuestionResults] = useState<Record<string, unknown>>({});
+  const [questionErrors, setQuestionErrors] = useState<Record<string, string>>({});
+  const [questionLoading, setQuestionLoading] = useState<string | null>(null);
+  const [expandedQuestion, setExpandedQuestion] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [showSchema, setShowSchema] = useState(false);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('turismo_rais_2025_qa', JSON.stringify(qaNotes));
-    } catch (e) {
-      console.error('Erro ao salvar no localStorage:', e);
-    }
-  }, [qaNotes]);
+    const controller = new AbortController();
+    setMetadataLoading(true);
+    setMetadataError(null);
 
-  const triggerToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3200);
-  };
-
-  // Opções dinâmicas para dropdowns
-  const filterOptions = useMemo(() => {
-    const regioes = ['Todas', ...new Set(MOCK_TOURISM_DATA.map((d: any) => d.Regiao_UF))].sort();
-    const ufs = ['Todas', ...new Set(MOCK_TOURISM_DATA.map((d: any) => d.UF))].sort();
-    const escolaridades = ['Todas', ...new Set(MOCK_TOURISM_DATA.map((d: any) => d.Escolaridade_Rotulo))];
-    return { regioes, ufs, escolaridades };
-  }, []);
-
-  // Filtragem de dados
-  const filteredData = useMemo(() => {
-    return MOCK_TOURISM_DATA.filter((row: any) => {
-      const q = searchQuery.trim().toLowerCase();
-      const matchesSearch =
-        !q ||
-        row.Municipio.toLowerCase().includes(q) ||
-        row.Regiao_Turistica.toLowerCase().includes(q) ||
-        row['CNAE_2.0_Subclasse'].toLowerCase().includes(q) ||
-        row['CNAE_2.0_Classe'].toLowerCase().includes(q) ||
-        row.ACT.toLowerCase().includes(q);
-
-      const matchesRegiao = selectedRegiao === 'Todas' || row.Regiao_UF === selectedRegiao;
-      const matchesUF = selectedUF === 'Todas' || row.UF === selectedUF;
-      const matchesACT = selectedACT === 'Todas' || row.ACT === selectedACT;
-      const matchesMes = selectedMes === 'Todos' || String(row.Mes_Admissao) === selectedMes;
-      const matchesSexo = selectedSexo === 'Todos' || row.Sexo === selectedSexo;
-      const matchesEscolaridade =
-        selectedEscolaridade === 'Todas' || row.Escolaridade_Rotulo === selectedEscolaridade;
-
-      return (
-        matchesSearch && matchesRegiao && matchesUF && matchesACT &&
-        matchesMes && matchesSexo && matchesEscolaridade
-      );
-    });
-  }, [searchQuery, selectedRegiao, selectedUF, selectedACT, selectedMes, selectedSexo, selectedEscolaridade]);
-
-  // Ordenação da tabela
-  const sortedData = useMemo(() => {
-    const sortable = [...filteredData];
-    sortable.sort((a: any, b: any) => {
-      const valA = a[sortConfig.key];
-      const valB = b[sortConfig.key];
-      if (typeof valA === 'number' && typeof valB === 'number') {
-        return sortConfig.direction === 'asc' ? valA - valB : valB - valA;
-      }
-      const strA = String(valA || '').toLowerCase();
-      const strB = String(valB || '').toLowerCase();
-      if (strA < strB) return sortConfig.direction === 'asc' ? -1 : 1;
-      if (strA > strB) return sortConfig.direction === 'asc' ? 1 : -1;
-      return 0;
-    });
-    return sortable;
-  }, [filteredData, sortConfig]);
-
-  // Paginação
-  const totalPages = Math.max(1, Math.ceil(sortedData.length / rowsPerPage));
-  const paginatedData = useMemo(() => {
-    const safePage = Math.min(currentPage, totalPages);
-    const startIndex = (safePage - 1) * rowsPerPage;
-    return sortedData.slice(startIndex, startIndex + rowsPerPage);
-  }, [sortedData, currentPage, rowsPerPage, totalPages]);
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [searchQuery, selectedRegiao, selectedUF, selectedACT, selectedMes, selectedSexo, selectedEscolaridade]);
-
-  // KPIs dinâmicos
-  const kpis = useMemo(() => {
-    const total = filteredData.length;
-    if (total === 0) {
-      return { totalVinculos: 0, remuneracaoMedia: 0, horasMedias: 0, municipioDestaque: '—', municipioCount: 0 };
-    }
-    const sumRem = filteredData.reduce((acc: number, r: any) => acc + r.Remuneracao_Dezembro, 0);
-    const sumHoras = filteredData.reduce((acc: number, r: any) => acc + r.Qtd_Horas_Contratadas, 0);
-
-    const cityCounts: Record<string, number> = {};
-    filteredData.forEach((r: any) => {
-      const label = `${r.Municipio} (${r.UF})`;
-      cityCounts[label] = (cityCounts[label] || 0) + 1;
-    });
-    const topCityEntry = Object.entries(cityCounts).sort((a, b) => b[1] - a[1])[0];
-
-    return {
-      totalVinculos: total,
-      remuneracaoMedia: sumRem / total,
-      horasMedias: sumHoras / total,
-      municipioDestaque: topCityEntry ? topCityEntry[0] : '—',
-      municipioCount: topCityEntry ? topCityEntry[1] : 0
-    };
-  }, [filteredData]);
-
-  // Agregações para os Gráficos
-  const chartData = useMemo(() => {
-    const actMap: Record<string, { name: string; count: number; avgSalary: number; totalSalary: number }> = {};
-    ACTS_OFICIAIS.forEach((act: string) => {
-      actMap[act] = { name: act, count: 0, avgSalary: 0, totalSalary: 0 };
-    });
-    filteredData.forEach((r: any) => {
-      if (!actMap[r.ACT]) {
-        actMap[r.ACT] = { name: r.ACT, count: 0, avgSalary: 0, totalSalary: 0 };
-      }
-      actMap[r.ACT].count += 1;
-      actMap[r.ACT].totalSalary += r.Remuneracao_Dezembro;
-    });
-    const actList = Object.values(actMap)
-      .map((item) => ({ ...item, avgSalary: item.count > 0 ? item.totalSalary / item.count : 0 }))
-      .sort((a, b) => b.count - a.count);
-
-    const monthsList = Array.from({ length: 12 }, (_, idx) => {
-      const m = idx + 1;
-      const count = filteredData.filter((r: any) => r.Mes_Admissao === m).length;
-      return { monthNum: m, shortName: MESES_NOMES[m].slice(0, 3), fullName: MESES_NOMES[m], count };
-    });
-
-    return { actList, monthsList };
-  }, [filteredData]);
-
-  // Insights dinâmicos pré-calculados para as perguntas (prova de conceito na base mockada)
-  const dynamicQuestionPreviews = useMemo(() => {
-    const data = MOCK_TOURISM_DATA as any[];
-
-    const cityMap: Record<string, { label: string; count: number; sumSal: number; meses: Record<number, number> }> = {};
-    data.forEach((r) => {
-      const k = `${r.Municipio} - ${r.UF}`;
-      if (!cityMap[k]) cityMap[k] = { label: k, count: 0, sumSal: 0, meses: {} };
-      cityMap[k].count += 1;
-      cityMap[k].sumSal += r.Remuneracao_Dezembro;
-      if (r.Mes_Admissao > 0) {
-        cityMap[k].meses[r.Mes_Admissao] = (cityMap[k].meses[r.Mes_Admissao] || 0) + 1;
-      }
-    });
-    const topCitiesByJobs = Object.values(cityMap).sort((a, b) => b.count - a.count).slice(0, 4);
-
-    const cityMonthMap: Record<string, { city: string; month: number; count: number }> = {};
-    data.forEach((r) => {
-      if (r.Mes_Admissao > 0) {
-        const city = `${r.Municipio} - ${r.UF}`;
-        const key = `${city}|${r.Mes_Admissao}`;
-        if (!cityMonthMap[key]) cityMonthMap[key] = { city, month: r.Mes_Admissao, count: 0 };
-        cityMonthMap[key].count += 1;
-      }
-    });
-    const topCityMonths = Object.values(cityMonthMap)
-      .map((item) => ({ ...item, monthName: MESES_NOMES[item.month] }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 4);
-
-    const topCitiesByMoney = Object.values(cityMap)
-      .map((c) => ({ ...c, avgSal: c.sumSal / c.count }))
-      .sort((a, b) => b.avgSal - a.avgSal)
-      .slice(0, 4);
-
-    const cnaeMap: Record<string, { subclasse: string; classe: string; act: string; salaries: number[] }> = {};
-    data.forEach((r) => {
-      const k = r['CNAE_2.0_Subclasse'];
-      if (!cnaeMap[k]) {
-        cnaeMap[k] = { subclasse: k, classe: r['CNAE_2.0_Classe'], act: r.ACT, salaries: [] };
-      }
-      cnaeMap[k].salaries.push(r.Remuneracao_Dezembro);
-    });
-    const topCnaeBySalary = Object.values(cnaeMap)
-      .map((c) => {
-        const sortedSalaries = [...c.salaries].sort((a, b) => a - b);
-        const middle = Math.floor(sortedSalaries.length / 2);
-        const medianSalary = sortedSalaries.length % 2
-          ? sortedSalaries[middle]
-          : (sortedSalaries[middle - 1] + sortedSalaries[middle]) / 2;
-        return { ...c, medianSalary };
+    fetch(apiUrl('/api/metadados'), { signal: controller.signal })
+      .then(readApiResponse<ApiMetadata>)
+      .then((result) => {
+        setMetadata(result);
+        setYear((currentYear) => currentYear ?? result.anos[0] ?? null);
       })
-      .sort((a, b) => b.medianSalary - a.medianSalary)
-      .slice(0, 4);
-
-    const cityMonthPairs: Record<string, { city: string; mes: string; count: number; sumSal: number }> = {};
-    data.forEach((r) => {
-      if (r.Mes_Admissao > 0) {
-        const key = `${r.Municipio} (${r.UF})|${r.Mes_Admissao}`;
-        if (!cityMonthPairs[key]) {
-          cityMonthPairs[key] = { city: `${r.Municipio} (${r.UF})`, mes: MESES_NOMES[r.Mes_Admissao], count: 0, sumSal: 0 };
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setMetadataError(getApiErrorMessage(error, 'Não foi possível carregar os filtros.'));
         }
-        cityMonthPairs[key].count += 1;
-        cityMonthPairs[key].sumSal += r.Remuneracao_Dezembro;
-      }
-    });
-    const bestRelocation = Object.values(cityMonthPairs)
-      .map((item) => ({ ...item, avgSal: item.sumSal / item.count }))
-      .sort((a, b) => b.count - a.count || b.avgSal - a.avgSal)
-      .slice(0, 4);
-
-    const cnaeCityMap: Record<string, { cnae: string; city: string; count: number }> = {};
-    data.forEach((r) => {
-      const cnae = r['CNAE_2.0_Subclasse'];
-      const city = `${r.Municipio} (${r.UF})`;
-      const key = `${cnae}|${city}`;
-      if (!cnaeCityMap[key]) cnaeCityMap[key] = { cnae, city, count: 0 };
-      cnaeCityMap[key].count += 1;
-    });
-    const topCityByCnae: Record<string, { cnae: string; city: string; count: number }> = {};
-    Object.values(cnaeCityMap)
-      .sort((a, b) => a.cnae.localeCompare(b.cnae) || b.count - a.count || a.city.localeCompare(b.city, 'pt-BR'))
-      .forEach((item) => {
-        if (!topCityByCnae[item.cnae]) topCityByCnae[item.cnae] = item;
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setMetadataLoading(false);
       });
-    const topCnaeCities = Object.values(topCityByCnae)
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 4);
 
-    const cityActGroups: Record<string, {
-      city: string;
-      act: string;
-      count: number;
-      women: number;
-      educationCounts: Record<string, number>;
-    }> = {};
-    data.forEach((r) => {
-      const city = `${r.Municipio} (${r.UF})`;
-      const key = `${city}|${r.ACT}`;
-      if (!cityActGroups[key]) {
-        cityActGroups[key] = { city, act: r.ACT, count: 0, women: 0, educationCounts: {} };
-      }
-      const group = cityActGroups[key];
-      group.count += 1;
-      if (r.Sexo === 'Feminino') group.women += 1;
-      group.educationCounts[r.Escolaridade_Rotulo] = (group.educationCounts[r.Escolaridade_Rotulo] || 0) + 1;
+    return () => controller.abort();
+  }, [retryVersion]);
+
+  useEffect(() => {
+    if (!metadata || year === null) {
+      setIndicators(null);
+      setSummary(null);
+      setDataLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const filterParams = new URLSearchParams({
+      ano: String(year),
+      mes_inicio: String(monthStart),
+      mes_fim: String(monthEnd),
     });
+    if (activityCode) filterParams.set('act_codigo', activityCode);
+    if (search.trim()) filterParams.set('busca', search.trim());
+    if (ufCode) filterParams.set('uf_codigo', ufCode);
+    if (regionCode) filterParams.set('regiao_codigo', regionCode);
+    if (sex) filterParams.set('sexo', sex);
+    if (education) filterParams.set('escolaridade', education);
+    const tableParams = new URLSearchParams(filterParams);
+    tableParams.set('pagina', String(page));
+    tableParams.set('por_pagina', String(pageSize));
+    tableParams.set('ordem', sortKey);
+    tableParams.set('direcao', sortDirection);
 
-    const cityActGroupList = Object.values(cityActGroups);
-    const womenParticipation = cityActGroupList
-      .map((group) => ({ ...group, share: (group.women / group.count) * 100 }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 4);
-    const mostCommonEducation = cityActGroupList
-      .map((group) => {
-        const [education, educationCount] = Object.entries(group.educationCounts)
-          .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'pt-BR'))[0];
-        return { ...group, education, educationCount };
+    setDataLoading(true);
+    setDataError(null);
+    Promise.all([
+      fetch(apiUrl(`/api/indicadores?${filterParams}`), { signal: controller.signal })
+        .then(readApiResponse<Indicators>),
+      fetch(apiUrl(`/api/resumo?${filterParams}`), { signal: controller.signal })
+        .then(readApiResponse<Summary>),
+      fetch(apiUrl(`/api/vinculos/agrupamentos?${tableParams}`), { signal: controller.signal })
+        .then(readApiResponse<GroupedTable>),
+    ])
+      .then(([indicatorResult, summaryResult, tableResult]) => {
+        setIndicators(indicatorResult);
+        setSummary(summaryResult);
+        setGroupedTable(tableResult);
       })
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 4);
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setDataError(getApiErrorMessage(error, 'Não foi possível carregar os indicadores.'));
+          setIndicators(null);
+          setSummary(null);
+          setGroupedTable(null);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setDataLoading(false);
+      });
 
-    return {
-      q1: topCitiesByJobs,
-      q2: topCityMonths,
-      q3: topCitiesByMoney,
-      q4: topCnaeBySalary,
-      q5: bestRelocation,
-      q6: topCnaeCities,
-      q7: womenParticipation,
-      q8: mostCommonEducation
-    };
-  }, []);
+    return () => controller.abort();
+  }, [
+    metadata, year, monthStart, monthEnd, activityCode, search, ufCode, regionCode,
+    sex, education, page, pageSize, sortKey, sortDirection, retryVersion,
+  ]);
 
-  // Linhas genéricas para o preview de cada pergunta (mesmos dados, mesma lógica)
-  const previewRows = (id: string): { key: string; label: string; sub?: string; value: string; note?: string }[] => {
-    const p: any = dynamicQuestionPreviews;
-    switch (id) {
-      case 'q1': return p.q1.map((i: any) => ({ key: i.label, label: i.label, value: `${i.count} vínculos` }));
-      case 'q2': return p.q2.map((i: any) => ({
-        key: `${i.city}-${i.month}`, label: i.city, sub: i.monthName, value: `${i.count} admissões`
+  const retry = useCallback(() => setRetryVersion((version) => version + 1), []);
+
+  useEffect(() => {
+    setPage(1);
+  }, [year, monthStart, monthEnd, activityCode, search, ufCode, regionCode, sex, education]);
+
+  const loadQuestion = async (id: QuestionId, toggle = true) => {
+    if (toggle) setExpandedQuestion((current) => current === id ? null : id);
+    if (questionResults[id] !== undefined || questionLoading === id) return;
+
+    setQuestionLoading(id);
+    setQuestionErrors((current) => ({ ...current, [id]: '' }));
+    try {
+      const response = await fetch(apiUrl(`/api/perguntas/${id}`));
+      const result = await readApiResponse<{ resultado: unknown }>(response);
+      setQuestionResults((current) => ({ ...current, [id]: result.resultado }));
+    } catch (error) {
+      setQuestionErrors((current) => ({
+        ...current,
+        [id]: getApiErrorMessage(error, 'Não foi possível carregar esta análise.'),
       }));
-      case 'q3': return p.q3.map((i: any) => ({ key: i.label, label: i.label, sub: `${i.count} reg.`, value: formatCurrency(i.avgSal) }));
-      case 'q4': return p.q4.map((i: any) => ({ key: i.subclasse, label: i.subclasse, sub: i.act, value: formatCurrency(i.medianSalary) }));
-      case 'q5': return p.q5.map((i: any) => ({
-        key: `${i.city}-${i.mes}`, label: i.city, sub: `Mês: ${i.mes}`, value: formatCurrency(i.avgSal), note: `${i.count} contratações`
-      }));
-      case 'q6': return p.q6.map((i: any) => ({
-        key: `${i.cnae}-${i.city}`, label: i.cnae, sub: i.city, value: `${i.count} vínculos`
-      }));
-      case 'q7': return p.q7.map((i: any) => ({
-        key: `${i.city}-${i.act}`, label: i.city, sub: i.act,
-        value: `${i.share.toFixed(1)}% mulheres`, note: `${i.women} de ${i.count} vínculos`
-      }));
-      case 'q8': return p.q8.map((i: any) => ({
-        key: `${i.city}-${i.act}`, label: i.city, sub: i.act,
-        value: i.education, note: `${i.educationCount} de ${i.count} vínculos`
-      }));
-      default: return [];
+    } finally {
+      setQuestionLoading(null);
     }
   };
 
-  // Handlers
-  const handleSort = (key: string) => {
-    setSortConfig((prev) => ({
-      key,
-      direction: prev.key === key && prev.direction === 'asc' ? 'desc' : 'asc'
-    }));
-  };
+  const exportCsv = async () => {
+    if (year === null) return;
+    setExportError(null);
+    const params = new URLSearchParams({
+      ano: String(year),
+      mes_inicio: String(monthStart),
+      mes_fim: String(monthEnd),
+      ordem: sortKey,
+      direcao: sortDirection,
+    });
+    if (activityCode) params.set('act_codigo', activityCode);
+    if (search.trim()) params.set('busca', search.trim());
+    if (ufCode) params.set('uf_codigo', ufCode);
+    if (regionCode) params.set('regiao_codigo', regionCode);
+    if (sex) params.set('sexo', sex);
+    if (education) params.set('escolaridade', education);
 
-  const resetFilters = () => {
-    setSearchQuery('');
-    setSelectedRegiao('Todas');
-    setSelectedUF('Todas');
-    setSelectedACT('Todas');
-    setSelectedMes('Todos');
-    setSelectedSexo('Todos');
-    setSelectedEscolaridade('Todas');
-    triggerToast('Filtros restaurados para visualização completa.');
-  };
-
-  const handleExportCSV = () => {
-    const headers = SCHEMA_COLUMNS.map((c: any) => c.key);
-    const csvRows = [
-      headers.join(';'),
-      ...sortedData.map((row: any) =>
-        headers.map((field: string) => `"${String(row[field]).replace(/"/g, '""')}"`).join(';')
-      )
-    ];
-    const blob = new Blob(['\uFEFF' + csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rais_turismo_2025_filtrado_${sortedData.length}_registros.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-    triggerToast(`Exportado CSV com ${sortedData.length} registros filtrados.`);
-  };
-
-  const handleExportJSON = () => {
-    const blob = new Blob([JSON.stringify(sortedData, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rais_turismo_2025_filtrado_${sortedData.length}_registros.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    triggerToast(`Exportado JSON com ${sortedData.length} registros filtrados.`);
-  };
-
-  const startEditingQuestion = (qId: string) => {
-    setEditingQuestionId(qId);
-    setDraftAnswer(qaNotes[qId]?.answer || '');
-    setDraftQuery(qaNotes[qId]?.query || '');
-  };
-
-  const saveQuestionNote = (qId: string) => {
-    const hasContent = draftAnswer.trim().length > 0;
-    setQaNotes((prev) => ({
-      ...prev,
-      [qId]: {
-        answer: draftAnswer,
-        query: draftQuery,
-        status: hasContent ? 'answered' : 'pending',
-        updatedAt: new Date().toLocaleString('pt-BR')
+    try {
+      const response = await fetch(apiUrl(`/api/vinculos/agrupamentos.csv?${params}`));
+      if (!response.ok) {
+        await readApiResponse<never>(response);
       }
-    }));
-    setEditingQuestionId(null);
-    triggerToast('Resposta oficial atualizada e salva no navegador!');
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `vinculos-${year}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      setExportError(getApiErrorMessage(error, 'Não foi possível exportar o CSV.'));
+    }
   };
 
-  const toggleQuestionExpand = (qId: string) => {
-    setExpandedQuestionIds((prev) => ({ ...prev, [qId]: !prev[qId] }));
+  const exportJson = () => {
+    if (!groupedTable) return;
+    const blob = new Blob([JSON.stringify(groupedTable.itens, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `agrupamentos-vinculos-${year ?? 'rais'}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
   };
 
-  // Colunas exibidas na tabela (Modo Compacto vs Todas as 21 Colunas)
-  const visibleColumns = useMemo(() => {
-    if (showAllColumns) return SCHEMA_COLUMNS;
-    const compactKeys = [
-      'Id', 'Municipio', 'UF', 'Regiao_Turistica', 'ACT', 'CNAE_2.0_Subclasse',
-      'Mes_Admissao', 'Qtd_Horas_Contratadas', 'Remuneracao_Dezembro'
-    ];
-    return SCHEMA_COLUMNS.filter((col: any) => compactKeys.includes(col.key));
-  }, [showAllColumns]);
+  const handleSort = (key: SortKey) => {
+    if (key === sortKey) {
+      setSortDirection((direction) => direction === 'asc' ? 'desc' : 'asc');
+    } else {
+      setSortKey(key);
+      setSortDirection(key === 'municipio' || key === 'uf' || key === 'act' ? 'asc' : 'desc');
+    }
+  };
 
-  const answeredCount = Object.values(qaNotes).filter((n) => n.status === 'answered').length;
-  const maxActCount = Math.max(...chartData.actList.map((i) => i.count), 1);
-  const maxMonthCount = Math.max(...chartData.monthsList.map((i) => i.count), 1);
+  const clearFilters = () => {
+    setYear(metadata?.anos[0] ?? null);
+    setMonthStart(1);
+    setMonthEnd(12);
+    setActivityCode('');
+    setSearch('');
+    setUfCode('');
+    setRegionCode('');
+    setSex('');
+    setEducation('');
+  };
 
-  const navBtn = (active: boolean) =>
-    `flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm font-medium transition-colors ${
-      active ? 'bg-amber-300 text-teal-950' : 'text-teal-100 hover:bg-teal-900'
-    }`;
+  const monthlyData = useMemo(() => {
+    if (!indicators) return [];
+    const totals = new Map(
+      indicators.serie_mensal.map((item) => [item.mes, item.total_admissoes]),
+    );
+    return Array.from(
+      { length: monthEnd - monthStart + 1 },
+      (_, index) => {
+        const month = monthStart + index;
+        return { month, total: totals.get(month) };
+      },
+    );
+  }, [indicators, monthStart, monthEnd]);
 
-  const ghostBtn =
-    'inline-flex items-center justify-center gap-2 rounded-md border border-teal-800 px-3 py-2 text-sm font-medium text-teal-50 transition-colors hover:bg-teal-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300';
+  const maxMonthlyTotal = Math.max(
+    1,
+    ...monthlyData.map((item) => item.total ?? 0),
+  );
+  const maxCategoryTotal = Math.max(1, ...(summary?.por_act.map((item) => item.total_vinculos) ?? []));
+  const periodLabel = year === null
+    ? 'Período não selecionado'
+    : `${MONTHS[monthStart - 1]} a ${MONTHS[monthEnd - 1]} de ${year}`;
+  const isEmpty = indicators !== null && indicators.total_admissoes === 0;
+  const totalPages = Math.max(1, Math.ceil((groupedTable?.total_grupos ?? 0) / pageSize));
 
   return (
     <div className="obs min-h-screen bg-[#EEF3F1] text-teal-950 lg:flex">
-      <style>{FONTS}</style>
-
-      {/* Toast */}
-      {toastMessage && (
-        <div
-          role="status"
-          className="fixed bottom-5 left-1/2 z-[60] flex max-w-[92vw] -translate-x-1/2 items-center gap-2.5 rounded-md bg-amber-300 px-4 py-2.5 text-sm font-medium text-teal-950 shadow-lg"
-        >
-          <CheckCircle2 className="h-4 w-4 shrink-0" />
-          <span>{toastMessage}</span>
-        </div>
-      )}
-
-      {/* ================================================================ */}
-      {/* BARRA LATERAL: navegação, filtros e exportação                    */}
-      {/* ================================================================ */}
+      <style>{FONT_STYLES}</style>
       <aside className="bg-teal-950 text-teal-50 lg:sticky lg:top-0 lg:h-screen lg:w-80 lg:shrink-0 lg:overflow-y-auto">
-        <div className="flex flex-col gap-6 px-5 py-5 lg:min-h-full lg:py-7">
-          <div className="flex items-center justify-between">
+        <div className="flex flex-col gap-7 px-5 py-6 lg:min-h-full lg:py-8">
+          <div className="flex items-center justify-between gap-3">
             <div>
-              <div className="display text-2xl font-bold leading-none text-white">Observatório</div>
-              <div className="mt-1 text-sm text-teal-300">Turismo · RAIS 2025</div>
+              <div className="display text-2xl font-bold text-white">Observatório</div>
+              <div className="mt-1 text-sm text-teal-300">Turismo · RAIS</div>
             </div>
             {activeTab === 'explorer' && (
               <button
-                onClick={() => setShowFilters((v) => !v)}
-                className="inline-flex items-center gap-2 rounded-md border border-teal-800 px-3 py-2 text-sm lg:hidden"
+                type="button"
+                onClick={() => setShowFilters((visible) => !visible)}
                 aria-expanded={showFilters}
+                className="inline-flex items-center gap-2 rounded-md border border-teal-800 px-3 py-2 text-sm lg:hidden"
               >
                 <Menu className="h-4 w-4" />
                 Filtros
@@ -551,607 +519,291 @@ export default function ObservatoryDashboard() {
             )}
           </div>
 
-          <nav className="space-y-1" aria-label="Seções">
-            <button onClick={() => setActiveTab('explorer')} className={navBtn(activeTab === 'explorer')}>
+          <nav className="space-y-1" aria-label="Seções do painel">
+            <button
+              type="button"
+              onClick={() => setActiveTab('explorer')}
+              aria-current={activeTab === 'explorer' ? 'page' : undefined}
+              className={`flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm font-medium ${
+                activeTab === 'explorer' ? 'bg-amber-300 text-teal-950' : 'text-teal-100 hover:bg-teal-900'
+              }`}
+            >
               <BarChart3 className="h-4 w-4" />
               Explorador de dados
             </button>
-            <button onClick={() => setActiveTab('qa')} className={navBtn(activeTab === 'qa')}>
+            <button
+              type="button"
+              onClick={() => setActiveTab('questions')}
+              aria-current={activeTab === 'questions' ? 'page' : undefined}
+              className={`flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm font-medium ${
+                activeTab === 'questions' ? 'bg-amber-300 text-teal-950' : 'text-teal-100 hover:bg-teal-900'
+              }`}
+            >
               <HelpCircle className="h-4 w-4" />
-              <span className="flex-1">Perguntas de negócio</span>
-              <span
-                className={`rounded px-1.5 py-0.5 text-xs font-semibold ${
-                  activeTab === 'qa' ? 'bg-teal-950 text-amber-300' : 'bg-teal-800 text-teal-100'
-                }`}
-              >
-                {answeredCount}/{INITIAL_QUESTIONS.length}
-              </span>
+              Perguntas de negócio
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('forecast')}
-              className={navBtn(activeTab === 'forecast')}>
-              <BarChart3 className="h-4 w-4" /> Previsão sazonal
+              aria-current={activeTab === 'forecast' ? 'page' : undefined}
+              className={`flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm font-medium ${
+                activeTab === 'forecast' ? 'bg-amber-300 text-teal-950' : 'text-teal-100 hover:bg-teal-900'
+              }`}
+            >
+              <BarChart3 className="h-4 w-4" />
+              Projeção sazonal
             </button>
           </nav>
 
-          {/* Filtros */}
+          <button
+            type="button"
+            onClick={() => setShowSchema(true)}
+            className="inline-flex items-center gap-2 rounded-md border border-teal-800 px-3 py-2 text-sm text-teal-100 hover:bg-teal-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300"
+          >
+            <Database className="h-4 w-4 text-amber-300" />
+            Dicionário de dados
+          </button>
+
           {activeTab === 'explorer' && (
-            <section className={`${showFilters ? 'block' : 'hidden'} space-y-3.5 lg:block`}>
-              <div className="flex items-center justify-between border-t border-teal-800 pt-4">
-                <h2 className="display text-base font-semibold text-white">Filtros</h2>
+            <section
+              aria-labelledby="filters-heading"
+              className={`${showFilters ? 'block' : 'hidden'} space-y-4 border-t border-teal-800 pt-4 lg:block`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 id="filters-heading" className="text-base font-semibold text-white">Filtros</h2>
                 <button
-                  onClick={resetFilters}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-300 hover:text-amber-200"
+                  type="button"
+                  onClick={clearFilters}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-300 hover:text-amber-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  Limpar filtros
+                  Limpar
                 </button>
               </div>
 
-              <Field label="Busca livre (município, região turística ou CNAE)">
-                <div className="relative">
+              <label className="block text-xs font-medium text-teal-200" htmlFor="filter-year">
+                Ano de referência
+                <select
+                  id="filter-year"
+                  value={year ?? ''}
+                  onChange={(event) => setYear(Number(event.target.value))}
+                  disabled={metadataLoading || !metadata?.anos.length}
+                  className={inputClass}
+                >
+                  {(metadata?.anos ?? []).map((availableYear) => (
+                    <option key={availableYear} value={availableYear}>{availableYear}</option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block text-xs font-medium text-teal-200" htmlFor="filter-search">
+                Busca (município, região ou CNAE)
+                <span className="relative mt-1 block">
                   <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-teal-400" />
                   <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Porto Seguro, Hotéis, 5510-8…"
-                    className={`${sideInput} pl-9`}
+                    id="filter-search"
+                    type="search"
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    placeholder="Ex.: São Paulo, hotéis…"
+                    className={`${inputClass} pl-9`}
                   />
-                </div>
-              </Field>
+                </span>
+              </label>
 
-              <Field label="Macrorregião">
-                <select value={selectedRegiao} onChange={(e) => setSelectedRegiao(e.target.value)} className={sideInput}>
-                  {filterOptions.regioes.map((reg: any) => (
-                    <option key={reg} value={reg}>{reg === 'Todas' ? 'Todas as regiões' : reg}</option>
+              <label className="block text-xs font-medium text-teal-200" htmlFor="filter-region">
+                Macrorregião
+                <select
+                  id="filter-region"
+                  value={regionCode}
+                  onChange={(event) => setRegionCode(event.target.value)}
+                  className={inputClass}
+                >
+                  <option value="">Todas as regiões</option>
+                  {(metadata?.regioes ?? []).map((region) => (
+                    <option key={region.regiao_codigo} value={region.regiao_codigo}>{region.regiao_nome}</option>
                   ))}
                 </select>
-              </Field>
+              </label>
 
-              <Field label="Estado (UF)">
-                <select value={selectedUF} onChange={(e) => setSelectedUF(e.target.value)} className={sideInput}>
-                  {filterOptions.ufs.map((uf: any) => (
-                    <option key={uf} value={uf}>{uf === 'Todas' ? 'Todos os estados' : uf}</option>
+              <label className="block text-xs font-medium text-teal-200" htmlFor="filter-uf">
+                Estado (UF)
+                <select
+                  id="filter-uf"
+                  value={ufCode}
+                  onChange={(event) => setUfCode(event.target.value)}
+                  className={inputClass}
+                >
+                  <option value="">Todas as UFs</option>
+                  {(metadata?.ufs ?? []).map((uf) => (
+                    <option key={uf.uf_codigo} value={uf.uf_codigo}>{uf.uf_nome}</option>
                   ))}
                 </select>
-              </Field>
-
-              <Field label="Atividade característica (ACT)">
-                <select value={selectedACT} onChange={(e) => setSelectedACT(e.target.value)} className={sideInput}>
-                  <option value="Todas">Todas as 8 ACTs</option>
-                  {ACTS_OFICIAIS.map((act: string) => (
-                    <option key={act} value={act}>{act}</option>
-                  ))}
-                </select>
-              </Field>
-
-              <Field label="Mês de admissão">
-                <select value={selectedMes} onChange={(e) => setSelectedMes(e.target.value)} className={sideInput}>
-                  <option value="Todos">Todos os meses</option>
-                  {Object.entries(MESES_NOMES).map(([num, nome]) => (
-                    <option key={num} value={num}>
-                      {num === '0' ? '0 - Anterior a 2025' : `${num.padStart(2, '0')} - ${nome}`}
-                    </option>
-                  ))}
-                </select>
-              </Field>
+              </label>
 
               <div className="grid grid-cols-2 gap-3">
-                <Field label="Sexo">
-                  <select value={selectedSexo} onChange={(e) => setSelectedSexo(e.target.value)} className={sideInput}>
-                    <option value="Todos">Todos</option>
-                    <option value="Feminino">Feminino</option>
-                    <option value="Masculino">Masculino</option>
-                  </select>
-                </Field>
-                <Field label="Escolaridade">
+                <label className="block text-xs font-medium text-teal-200" htmlFor="filter-month-start">
+                  Mês inicial
                   <select
-                    value={selectedEscolaridade}
-                    onChange={(e) => setSelectedEscolaridade(e.target.value)}
-                    className={sideInput}
+                    id="filter-month-start"
+                    value={monthStart}
+                    onChange={(event) => {
+                      const nextMonth = Number(event.target.value);
+                      setMonthStart(nextMonth);
+                      if (nextMonth > monthEnd) setMonthEnd(nextMonth);
+                    }}
+                    className="mt-1 w-full rounded-md border border-teal-800 bg-teal-900/70 px-2 py-2 text-sm text-white focus:border-amber-300 focus:outline-none focus:ring-1 focus:ring-amber-300"
                   >
-                    {filterOptions.escolaridades.map((esc: any) => (
-                      <option key={esc} value={esc}>{esc === 'Todas' ? 'Todas' : esc}</option>
+                    {MONTHS.map((month, index) => (
+                      <option key={month} value={index + 1}>{month}</option>
                     ))}
                   </select>
-                </Field>
+                </label>
+                <label className="block text-xs font-medium text-teal-200" htmlFor="filter-month-end">
+                  Mês final
+                  <select
+                    id="filter-month-end"
+                    value={monthEnd}
+                    onChange={(event) => {
+                      const nextMonth = Number(event.target.value);
+                      setMonthEnd(nextMonth);
+                      if (nextMonth < monthStart) setMonthStart(nextMonth);
+                    }}
+                    className="mt-1 w-full rounded-md border border-teal-800 bg-teal-900/70 px-2 py-2 text-sm text-white focus:border-amber-300 focus:outline-none focus:ring-1 focus:ring-amber-300"
+                  >
+                    {MONTHS.map((month, index) => (
+                      <option key={month} value={index + 1}>{month}</option>
+                    ))}
+                  </select>
+                </label>
               </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block text-xs font-medium text-teal-200" htmlFor="filter-sex">
+                  Sexo
+                  <select id="filter-sex" value={sex} onChange={(event) => setSex(event.target.value)} className={inputClass}>
+                    <option value="">Todos</option>
+                    {(metadata?.sexos ?? []).map((value) => <option key={value} value={value}>{value}</option>)}
+                  </select>
+                </label>
+                <label className="block text-xs font-medium text-teal-200" htmlFor="filter-education">
+                  Escolaridade
+                  <select
+                    id="filter-education"
+                    value={education}
+                    onChange={(event) => setEducation(event.target.value)}
+                    className={inputClass}
+                  >
+                    <option value="">Todas</option>
+                    {(metadata?.escolaridades ?? []).map((value) => <option key={value} value={value}>{value}</option>)}
+                  </select>
+                </label>
+              </div>
+
+              <label className="block text-xs font-medium text-teal-200" htmlFor="filter-activity">
+                Atividade característica (ACT)
+                <select id="filter-activity" value={activityCode} onChange={(event) => setActivityCode(event.target.value)} className={inputClass}>
+                  <option value="">Todas as atividades</option>
+                  {(metadata?.atividades ?? []).map((activity) => (
+                    <option key={activity.act_codigo} value={activity.act_codigo}>{activity.act_nome}</option>
+                  ))}
+                </select>
+              </label>
             </section>
           )}
 
-          {/* Ações */}
-          <div className="mt-auto space-y-2 border-t border-teal-800 pt-4">
-            <button onClick={() => setShowSchemaModal(true)} className={`${ghostBtn} w-full`}>
-              <Code2 className="h-4 w-4 text-amber-300" />
-              Ver schema (21 colunas)
-            </button>
-
-            <p className="flex items-start gap-2 pt-1 text-xs leading-relaxed text-teal-400">
+          <div className="mt-auto border-t border-teal-800 pt-4 text-xs leading-relaxed text-teal-300">
+            <p className="flex items-start gap-2">
               <Database className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              Dados mockados no schema oficial do Ministério do Turismo (CGDI/MTur).
+              Fonte: {metadata?.fonte ?? 'RAIS Turismo'}
             </p>
+            <p className="mt-2">Dados carregados da API do projeto. Explore gráficos, análises e agrupamentos de vínculos.</p>
           </div>
         </div>
       </aside>
 
-      {/* ================================================================ */}
-      {/* CONTEÚDO PRINCIPAL                                                */}
-      {/* ================================================================ */}
-      <main className="min-w-0 flex-1 px-5 py-8 lg:px-10 lg:py-10">
-        <div className="mx-auto max-w-6xl space-y-10">
-          {/* Título */}
-          <header className="flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <h1 className="display max-w-3xl text-3xl font-bold leading-tight sm:text-4xl">
-                Empregos formais no turismo brasileiro
-              </h1>
-            </div>
+      <main className="min-w-0 flex-1 px-5 py-7 sm:px-8 lg:px-10 lg:py-10">
+        <div className="mx-auto max-w-6xl space-y-8">
+          <header>
+            <p className="text-sm font-semibold uppercase tracking-wide text-teal-700">Painel de indicadores</p>
+            <h1 className="mt-1 text-3xl font-bold leading-tight sm:text-4xl">
+              Empregos formais no turismo brasileiro
+            </h1>
           </header>
 
-          {/* KPIs: uma faixa contínua, sem cartões */}
-          <section className="grid grid-cols-2 border-y border-teal-950/15 lg:grid-cols-4 lg:divide-x lg:divide-teal-950/15">
-            <div className="py-5 pr-5">
-              <div className="text-sm text-teal-800">Vínculos ativos</div>
-              <div className="display mt-1 text-4xl font-bold">{formatNumber(kpis.totalVinculos)}</div>
-              <div className="mt-1 text-xs text-teal-700">
-                {Math.round((kpis.totalVinculos / MOCK_TOURISM_DATA.length) * 100)}% da amostra
-              </div>
-            </div>
-            <div className="py-5 pl-5 pr-5 lg:pl-6">
-              <div className="text-sm text-teal-800">Remuneração média em dezembro</div>
-              <div className="display mt-1 text-4xl font-bold">{formatCurrency(kpis.remuneracaoMedia)}</div>
-              <div className="mt-1 text-xs text-teal-700">Valor nominal de dez/2025</div>
-            </div>
-            <div className="border-t border-teal-950/15 py-5 pr-5 lg:border-t-0 lg:pl-6">
-              <div className="text-sm text-teal-800">Carga horária média</div>
-              <div className="display mt-1 text-4xl font-bold">
-                {kpis.horasMedias.toFixed(1)}
-                <span className="ml-1 text-lg font-semibold text-teal-700">h/sem</span>
-              </div>
-              <div className="mt-1 text-xs text-teal-700">Média de Qtd_Horas_Contratadas</div>
-            </div>
-            <div className="min-w-0 border-t border-teal-950/15 py-5 pl-5 lg:border-t-0 lg:pl-6">
-              <div className="text-sm text-teal-800">Município com mais vínculos</div>
-              <div className="display mt-1 truncate text-2xl font-bold leading-[2.5rem]" title={kpis.municipioDestaque}>
-                {kpis.municipioDestaque}
-              </div>
-              <div className="mt-1 text-xs text-teal-700">
-                {kpis.municipioCount} {kpis.municipioCount === 1 ? 'vínculo filtrado' : 'vínculos filtrados'}
-              </div>
-            </div>
-          </section>
           {activeTab === 'forecast' && <ForecastSection />}
-          {/* ============================================================ */}
-          {/* ABA 1: EXPLORADOR                                             */}
-          {/* ============================================================ */}
-          {activeTab === 'explorer' && (
-            <>
-              <section className="grid grid-cols-1 gap-x-12 gap-y-10 xl:grid-cols-2">
-                {/* Distribuição por ACT */}
-                <div className="space-y-5">
-                  <SectionTitle
-                    title="Vínculos por atividade"
-                    hint="Quantidade de vínculos e remuneração média em cada uma das 8 ACTs."
-                  />
-                  <ul className="space-y-3.5">
-                    {chartData.actList.map((item) => {
-                      const pct = Math.round((item.count / maxActCount) * 100);
-                      return (
-                        <li key={item.name}>
-                          <div className="flex items-baseline justify-between gap-3 text-sm">
-                            <span className="font-medium">{item.name}</span>
-                            <span className="shrink-0">
-                              <strong>{item.count}</strong>{' '}
-                              <span className="text-teal-700">{item.count === 1 ? 'vaga preenchida' : 'vagas preenchidas'}</span>
-                            </span>
-                          </div>
-                          <div className="mt-1.5 h-2 w-full bg-teal-950/10">
-                            <div className="h-full bg-teal-700 transition-[width] duration-500" style={{ width: `${pct}%` }} />
-                          </div>
-                          <div className="mt-1 text-xs text-teal-700">
-                            Média {formatCurrency(item.avgSalary)}
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
 
-                {/* Sazonalidade */}
-                <div className="space-y-5">
-                  <SectionTitle
-                    title="Admissões mês a mês em 2025"
-                    hint="Picos de contratação na alta temporada. Vínculos antigos ficam de fora."
-                  />
-                  <div className="flex h-56 items-end gap-1.5 border-b-2 border-teal-950 pt-6 sm:gap-2">
-                    {chartData.monthsList.map((m) => {
-                      const heightPct = m.count > 0 ? Math.max(14, Math.round((m.count / maxMonthCount) * 100)) : 3;
-                      const isPeak = m.count === maxMonthCount && m.count > 0;
-                      return (
-                        <div
-                          key={m.monthNum}
-                          className="flex h-full flex-1 flex-col items-center justify-end"
-                          title={`${m.fullName}: ${m.count} admissões`}
-                        >
-                          <span className={`mb-1 text-xs font-semibold ${m.count > 0 ? 'text-teal-950' : 'text-teal-950/30'}`}>
-                            {m.count}
-                          </span>
-                          <div
-                            className={`w-full transition-[height] duration-500 ${
-                              m.count === 0 ? 'bg-teal-950/10' : isPeak ? 'bg-orange-500' : 'bg-teal-700'
-                            }`}
-                            style={{ height: `${heightPct}%` }}
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <div className="flex gap-1.5 sm:gap-2">
-                    {chartData.monthsList.map((m) => (
-                      <div key={m.monthNum} className="flex-1 text-center text-xs text-teal-800">{m.shortName}</div>
-                    ))}
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-teal-800">
-                    <span>Mes_Admissao = 0 indica estoque anterior a 2025.</span>
-                    <span className="font-semibold text-teal-950">
-                      Admissões em 2025: {filteredData.filter((r: any) => r.Mes_Admissao > 0).length}
-                    </span>
-                  </div>
-                </div>
-              </section>
-
-              {/* Tabela */}
-              <section className="space-y-4">
-                <SectionTitle
-                  title="Registros de vínculos formais"
-                  hint="Clique no cabeçalho para ordenar ou no ícone de olho para ver os 21 atributos do registro."
-                  right={
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        onClick={() => setShowAllColumns((prev) => !prev)}
-                        className={`inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm font-medium transition-colors ${
-                          showAllColumns
-                            ? 'border-teal-950 bg-teal-950 text-white'
-                            : 'border-teal-950/25 bg-white hover:border-teal-950'
-                        }`}
-                      >
-                        <SlidersHorizontal className="h-4 w-4" />
-                        {showAllColumns ? 'Modo compacto (9 colunas)' : 'Ver todas as 21 colunas'}
-                      </button>
-                      <select
-                        value={rowsPerPage}
-                        onChange={(e) => {
-                          setRowsPerPage(Number(e.target.value));
-                          setCurrentPage(1);
-                        }}
-                        className="rounded-md border border-teal-950/25 bg-white px-2.5 py-2 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-teal-700"
-                      >
-                        <option value={10}>10 por página</option>
-                        <option value={20}>20 por página</option>
-                        <option value={50}>50 por página</option>
-                      </select>
-                    </div>
-                  }
-                />
-
-                <div className="overflow-x-auto rounded-md border border-teal-950/15 bg-white">
-                  <table className="w-full border-collapse text-left text-sm">
-                    <thead>
-                      <tr className="border-b-2 border-teal-950 bg-white text-xs font-semibold text-teal-800">
-                        <th className="sticky left-0 z-10 w-12 bg-white px-3 py-3">
-                          <span className="sr-only">Inspecionar</span>
-                        </th>
-                        {visibleColumns.map((col: any) => {
-                          const active = sortConfig.key === col.key;
-                          const Icon = !active ? ArrowUpDown : sortConfig.direction === 'asc' ? ArrowUp : ArrowDown;
-                          return (
-                            <th
-                              key={col.key}
-                              onClick={() => handleSort(col.key)}
-                              aria-sort={active ? (sortConfig.direction === 'asc' ? 'ascending' : 'descending') : 'none'}
-                              className="cursor-pointer select-none whitespace-nowrap px-4 py-3 transition-colors hover:text-teal-950"
-                            >
-                              <span className={`inline-flex items-center gap-1.5 ${active ? 'text-teal-950' : ''}`}>
-                                {col.label}
-                                <Icon className={`h-3 w-3 ${active ? 'text-orange-600' : 'text-teal-400'}`} />
-                              </span>
-                            </th>
-                          );
-                        })}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-teal-950/10">
-                      {paginatedData.length === 0 ? (
-                        <tr>
-                          <td colSpan={visibleColumns.length + 1} className="py-14 text-center">
-                            <div className="flex flex-col items-center gap-2">
-                              <AlertCircle className="h-7 w-7 text-teal-700" />
-                              <p className="font-medium">Nenhum vínculo encontrado para os filtros aplicados.</p>
-                              <button
-                                onClick={resetFilters}
-                                className="text-sm font-semibold text-teal-700 underline underline-offset-2 hover:text-teal-950"
-                              >
-                                Limpar filtros
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ) : (
-                        paginatedData.map((row: any) => (
-                          <tr key={row.Id} className="group transition-colors hover:bg-amber-50">
-                            <td className="sticky left-0 z-10 bg-white px-3 py-2.5 group-hover:bg-amber-50">
-                              <button
-                                onClick={() => setSelectedRow(row)}
-                                className="grid h-8 w-8 place-items-center rounded-full border border-teal-950/20 text-teal-800 transition-colors hover:border-teal-950 hover:bg-teal-950 hover:text-white"
-                                title="Ver todos os 21 campos"
-                                aria-label={`Ver detalhes do registro ${row.Id}`}
-                              >
-                                <Eye className="h-4 w-4" />
-                              </button>
-                            </td>
-
-                            {visibleColumns.map((col: any) => {
-                              const val = row[col.key];
-                              if (col.key === 'Remuneracao_Dezembro') {
-                                return (
-                                  <td key={col.key} className="whitespace-nowrap px-4 py-2.5 font-semibold">
-                                    {formatCurrency(val)}
-                                  </td>
-                                );
-                              }
-                              if (col.key === 'ACT') {
-                                return (
-                                  <td key={col.key} className="whitespace-nowrap px-4 py-2.5">
-                                    <span className="inline-flex items-center gap-2 font-medium text-teal-800">
-                                      <span className="h-2 w-2 rounded-full bg-teal-600" />
-                                      {val}
-                                    </span>
-                                  </td>
-                                );
-                              }
-                              if (col.key === 'Mes_Admissao') {
-                                return (
-                                  <td key={col.key} className="whitespace-nowrap px-4 py-2.5">
-                                    {val === 0 ? (
-                                      <span className="text-teal-600">0 (Anterior)</span>
-                                    ) : (
-                                      <span>{String(val).padStart(2, '0')} - {MESES_NOMES[val]}</span>
-                                    )}
-                                  </td>
-                                );
-                              }
-                              if (col.key === 'CNAE_2.0_Subclasse') {
-                                return (
-                                  <td key={col.key} className="max-w-xs truncate px-4 py-2.5 text-teal-800" title={val}>
-                                    {val}
-                                  </td>
-                                );
-                              }
-                              return (
-                                <td key={col.key} className="whitespace-nowrap px-4 py-2.5">{val}</td>
-                              );
-                            })}
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Paginação */}
-                <div className="flex flex-col gap-3 text-sm text-teal-800 sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    Mostrando{' '}
-                    <strong className="text-teal-950">{sortedData.length === 0 ? 0 : (currentPage - 1) * rowsPerPage + 1}</strong>{' '}
-                    a <strong className="text-teal-950">{Math.min(currentPage * rowsPerPage, sortedData.length)}</strong>{' '}
-                    de <strong className="text-teal-950">{sortedData.length}</strong> registros
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                      disabled={currentPage === 1}
-                      className="inline-flex items-center gap-1 rounded-md border border-teal-950/25 bg-white px-3 py-1.5 transition-colors hover:border-teal-950 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      <ChevronLeft className="h-4 w-4" />
-                      Anterior
-                    </button>
-                    <span className="px-2 font-semibold text-teal-950">Página {currentPage} de {totalPages}</span>
-                    <button
-                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                      disabled={currentPage === totalPages}
-                      className="inline-flex items-center gap-1 rounded-md border border-teal-950/25 bg-white px-3 py-1.5 transition-colors hover:border-teal-950 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      Próxima
-                      <ChevronRight className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
-              </section>
-            </>
-          )}
-
-          {/* ============================================================ */}
-          {/* ABA 2: PERGUNTAS DE NEGÓCIO                                   */}
-          {/* ============================================================ */}
-          {activeTab === 'qa' && (
+          {activeTab === 'questions' && (
             <section className="space-y-6">
-              <SectionTitle
-                title={`${INITIAL_QUESTIONS.length} perguntas estratégicas sobre empregos no turismo`}
-                hint="Cada pergunta mostra uma prévia calculada na amostra mockada e um espaço para registrar a query e o resultado oficial após processar a base completa."
-                right={
-                  <div className="min-w-[10rem]">
-                    <div className="text-sm text-teal-800">
-                      <strong className="text-teal-950">{answeredCount}</strong> de {INITIAL_QUESTIONS.length} respondidas
-                    </div>
-                    <div className="mt-1.5 grid gap-1" style={{ gridTemplateColumns: `repeat(${INITIAL_QUESTIONS.length}, minmax(0, 1fr))` }}>
-                      {Array.from({ length: INITIAL_QUESTIONS.length }, (_, i) => (
-                        <span key={i} className={`h-1.5 ${i < answeredCount ? 'bg-teal-700' : 'bg-teal-950/15'}`} />
-                      ))}
-                    </div>
-                  </div>
-                }
-              />
-
+              <div className="flex flex-wrap items-end justify-between gap-3 border-t-2 border-teal-950 pt-3">
+                <div>
+                  <h2 className="display text-xl font-semibold text-teal-950">
+                    {INITIAL_QUESTIONS.length} perguntas estratégicas sobre turismo
+                  </h2>
+                  <p className="mt-1 max-w-2xl text-sm text-teal-800/80">
+                    Resultados fornecidos pelas análises do backend. Essas perguntas consultam a base completa,
+                    independentemente dos filtros do Explorador.
+                  </p>
+                </div>
+              </div>
               <div className="divide-y divide-teal-950/15 border-b border-teal-950/15">
-                {INITIAL_QUESTIONS.map((q: any) => {
-                  const note = qaNotes[q.id] || { answer: '', query: q.defaultQuery, status: 'pending', updatedAt: null };
-                  const isExpanded = !!expandedQuestionIds[q.id];
-                  const isEditing = editingQuestionId === q.id;
-                  const isAnswered = note.status === 'answered';
-
+                {INITIAL_QUESTIONS.map((question: any) => {
+                  const expanded = expandedQuestion === question.id;
+                  const result = questionResults[question.id];
+                  const error = questionErrors[question.id];
                   return (
-                    <article key={q.id}>
+                    <article key={question.id}>
                       <button
-                        onClick={() => toggleQuestionExpand(q.id)}
-                        aria-expanded={isExpanded}
-                        className="flex w-full items-start gap-4 py-5 text-left transition-colors hover:bg-white/60 sm:items-center sm:gap-6"
+                        type="button"
+                        onClick={() => loadQuestion(question.id as QuestionId)}
+                        aria-expanded={expanded}
+                        className="flex w-full items-start gap-4 py-5 text-left hover:bg-white/60 sm:items-center"
                       >
-                        <span className="display w-10 shrink-0 text-4xl font-bold leading-none text-teal-700">{q.number}</span>
-                        <span className="min-w-0 flex-1">
-                          <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                            <span className="font-semibold text-teal-700">{q.tag}</span>
-                            {isAnswered ? (
-                              <span className="inline-flex items-center gap-1.5 font-medium text-teal-800">
-                                <CheckCircle2 className="h-3.5 w-3.5" />
-                                Respondida com a base oficial
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1.5 font-medium text-orange-700">
-                                <span className="h-2 w-2 rounded-full bg-orange-500" />
-                                Aguardando base completa
-                              </span>
-                            )}
-                          </span>
-                          <span className="display mt-1 block text-lg font-semibold leading-snug sm:text-xl">{q.title}</span>
+                        <span className="display w-10 shrink-0 text-4xl font-bold leading-none text-teal-700">
+                          {question.number}
                         </span>
-                        <ChevronDown
-                          className={`mt-1 h-5 w-5 shrink-0 text-teal-700 transition-transform sm:mt-0 ${isExpanded ? 'rotate-180' : ''}`}
-                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-xs font-semibold text-teal-700">{question.tag}</span>
+                          <span className="display mt-1 block text-lg font-semibold leading-snug sm:text-xl">
+                            {question.title}
+                          </span>
+                        </span>
+                        <ChevronDown className={`mt-1 h-5 w-5 shrink-0 text-teal-700 transition-transform ${expanded ? 'rotate-180' : ''}`} />
                       </button>
-
-                      {isExpanded && (
-                        <div className="space-y-6 pb-8 pl-0 sm:pl-16">
+                      {expanded && (
+                        <div className="space-y-4 pb-6 sm:pl-14">
                           <p className="max-w-3xl border-l-2 border-amber-400 pl-3 text-sm leading-relaxed text-teal-900">
-                            <strong>Abordagem de engenharia de dados:</strong> {q.methodology}
+                            <strong>Abordagem:</strong> {question.methodology}
                           </p>
-
-                          <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
-                            {/* Preview dinâmico */}
-                            <div>
-                              <h4 className="display text-base font-semibold">Prévia na amostra mockada</h4>
-                              <p className="text-xs text-teal-700">Calculada em tempo real.</p>
-                              <ol className="mt-3 divide-y divide-teal-950/10 border-y border-teal-950/10">
-                                {previewRows(q.id).map((r, idx) => (
-                                  <li key={r.key} className="flex items-center justify-between gap-4 py-2.5 text-sm">
-                                    <div className="flex min-w-0 items-baseline gap-3">
-                                      <span className="display w-6 shrink-0 font-bold text-orange-600">{idx + 1}</span>
-                                      <div className="min-w-0">
-                                        <div className="truncate font-medium" title={r.label}>{r.label}</div>
-                                        {r.sub && <div className="truncate text-xs text-teal-700" title={r.sub}>{r.sub}</div>}
-                                      </div>
-                                    </div>
-                                    <div className="shrink-0 text-right">
-                                      <div className="font-semibold">{r.value}</div>
-                                      {r.note && <div className="text-xs text-teal-700">{r.note}</div>}
-                                    </div>
-                                  </li>
-                                ))}
-                              </ol>
-                              <p className="mt-2 text-xs text-teal-700">Resultados preliminares dos 40 registros mockados.</p>
+                          {questionLoading === question.id ? (
+                            <p role="status" className="rounded-md bg-white p-4 text-sm text-teal-800">
+                              Consultando a análise…
+                            </p>
+                          ) : error ? (
+                            <div role="alert" className="rounded-md border border-red-300 bg-red-50 p-4 text-sm text-red-950">
+                              <p>{error}</p>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQuestionResults((current) => {
+                                    const next = { ...current };
+                                    delete next[question.id];
+                                    return next;
+                                  });
+                                  void loadQuestion(question.id as QuestionId, false);
+                                }}
+                                className="mt-2 font-semibold underline"
+                              >
+                                Tentar novamente
+                              </button>
                             </div>
-
-                            {/* Resposta oficial */}
-                            <div>
-                              <div className="flex items-center justify-between gap-3">
-                                <div>
-                                  <h4 className="display text-base font-semibold">Resposta oficial (dataset 2025)</h4>
-                                  <p className="text-xs text-teal-700">Salva neste navegador.</p>
-                                </div>
-                                {!isEditing && (
-                                  <button
-                                    onClick={() => startEditingQuestion(q.id)}
-                                    className="inline-flex items-center gap-1.5 rounded-md bg-teal-950 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-teal-700"
-                                  >
-                                    <Edit3 className="h-3.5 w-3.5" />
-                                    {isAnswered ? 'Editar resposta' : 'Inserir resposta'}
-                                  </button>
-                                )}
-                              </div>
-
-                              {isEditing ? (
-                                <div className="mt-3 space-y-3">
-                                  <label className="block">
-                                    <span className="mb-1 block text-xs font-medium text-teal-800">
-                                      Conclusão e insights obtidos da base completa
-                                    </span>
-                                    <textarea
-                                      rows={4}
-                                      value={draftAnswer}
-                                      onChange={(e) => setDraftAnswer(e.target.value)}
-                                      placeholder="Cole os resultados finais, rankings e conclusões após processar a base real do MTur 2025…"
-                                      className="w-full rounded-md border border-teal-950/25 bg-white p-3 text-sm focus:outline-none focus:ring-2 focus:ring-teal-700"
-                                    />
-                                  </label>
-                                  <label className="block">
-                                    <span className="mb-1 block text-xs font-medium text-teal-800">
-                                      Query SQL ou script Python (Pandas/PySpark) utilizado
-                                    </span>
-                                    <textarea
-                                      rows={4}
-                                      value={draftQuery}
-                                      onChange={(e) => setDraftQuery(e.target.value)}
-                                      className="w-full rounded-md bg-teal-950 p-3 font-mono text-xs text-amber-200 focus:outline-none focus:ring-2 focus:ring-amber-300"
-                                    />
-                                  </label>
-                                  <div className="flex justify-end gap-2">
-                                    <button
-                                      onClick={() => setEditingQuestionId(null)}
-                                      className="rounded-md px-3 py-1.5 text-sm font-medium text-teal-800 hover:bg-teal-950/10"
-                                    >
-                                      Cancelar
-                                    </button>
-                                    <button
-                                      onClick={() => saveQuestionNote(q.id)}
-                                      className="inline-flex items-center gap-1.5 rounded-md bg-orange-500 px-3.5 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-orange-600"
-                                    >
-                                      <Save className="h-4 w-4" />
-                                      Salvar resultado
-                                    </button>
-                                  </div>
-                                </div>
-                              ) : (
-                                <div className="mt-3 space-y-4">
-                                  {isAnswered ? (
-                                    <div className="whitespace-pre-line rounded-md border-l-4 border-teal-700 bg-white p-4 text-sm leading-relaxed">
-                                      {note.answer}
-                                    </div>
-                                  ) : (
-                                    <button
-                                      onClick={() => startEditingQuestion(q.id)}
-                                      className="w-full rounded-md border-2 border-dashed border-teal-950/25 p-5 text-center transition-colors hover:border-orange-500 hover:bg-white"
-                                    >
-                                      <span className="block text-sm font-medium">Espaço reservado para os achados oficiais da base RAIS 2025.</span>
-                                      <span className="mt-1 block text-sm font-semibold text-orange-700">
-                                        Registrar resposta e código da análise
-                                      </span>
-                                    </button>
-                                  )}
-
-                                  <div>
-                                    <div className="mb-1 text-xs font-medium text-teal-800">Query analítica de referência</div>
-                                    <pre className="overflow-x-auto rounded-md bg-teal-950 p-3 font-mono text-xs leading-relaxed text-amber-200">
-                                      {note.query}
-                                    </pre>
-                                  </div>
-                                </div>
-                              )}
-
-                              {note.updatedAt && (
-                                <p className="mt-3 text-right text-xs text-teal-700">Última atualização: {note.updatedAt}</p>
-                              )}
-                            </div>
-                          </div>
+                          ) : result !== undefined ? (
+                            <QuestionResultView result={result} />
+                          ) : (
+                            <p className="rounded-md bg-white p-4 text-sm text-teal-800">
+                              Abra esta pergunta para consultar os resultados disponíveis na API.
+                            </p>
+                          )}
                         </div>
                       )}
                     </article>
@@ -1160,141 +812,350 @@ export default function ObservatoryDashboard() {
               </div>
             </section>
           )}
+
+          {activeTab === 'explorer' && (
+            <>
+              <section className="flex flex-wrap gap-x-6 gap-y-2 border-y border-teal-950/15 py-3 text-sm text-teal-800" aria-label="Contexto dos dados ativos">
+                <span><strong className="text-teal-950">Fonte:</strong> {metadata?.fonte ?? 'RAIS Turismo'}</span>
+                <span><strong className="text-teal-950">Período:</strong> {periodLabel}</span>
+                <span><strong className="text-teal-950">Indicador principal:</strong> admissões</span>
+                <span><strong className="text-teal-950">Categoria:</strong> {activityCode ? metadata?.atividades.find((item) => item.act_codigo === activityCode)?.act_nome : 'Todas as ACTs'}</span>
+              </section>
+
+              {metadataError || dataError ? (
+                <div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-5 text-red-950">
+                  <div className="flex items-start gap-3">
+                    <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
+                    <div className="min-w-0">
+                      <h2 className="font-semibold">Não foi possível carregar os dados</h2>
+                      <p className="mt-1 break-words text-sm">{metadataError ?? dataError}</p>
+                      <button
+                        type="button"
+                        onClick={retry}
+                        className="mt-3 rounded-md bg-red-900 px-3 py-2 text-sm font-semibold text-white hover:bg-red-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-900"
+                      >
+                        Tentar novamente
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : metadataLoading || dataLoading ? (
+                <div role="status" aria-live="polite" className="rounded-lg border border-teal-950/15 bg-white p-8 text-center">
+                  <p className="font-semibold text-teal-950">Carregando indicadores…</p>
+                  <p className="mt-1 text-sm text-teal-700">Consultando a API da RAIS Turismo.</p>
+                </div>
+              ) : metadata?.anos.length === 0 ? (
+                <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-5 text-amber-950">
+                  Não há anos disponíveis na base para consultar.
+                </div>
+              ) : indicators && summary ? (
+                <>
+                  {isEmpty && (
+                    <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+                      Nenhuma admissão encontrada no recorte selecionado. Ajuste o período ou a categoria.
+                    </div>
+                  )}
+
+                  <section aria-label="Resumo do período" className="grid grid-cols-2 divide-y divide-teal-950/15 border-y border-teal-950/15 sm:grid-cols-2 sm:divide-x lg:grid-cols-4 lg:divide-y-0">
+                    <article className="py-5 sm:pr-5">
+                      <p className="text-sm text-teal-800">Admissões no período</p>
+                      <p className="mt-1 text-4xl font-bold">{formatNumber(indicators.total_admissoes)}</p>
+                      <p className="mt-1 text-xs text-teal-700">{indicators.unidade}</p>
+                    </article>
+                    <article className="py-5 pl-4 sm:px-5">
+                      <p className="text-sm text-teal-800">Vínculos no recorte</p>
+                      <p className="mt-1 text-4xl font-bold">{formatNumber(summary.total_vinculos)}</p>
+                      <p className="mt-1 text-xs text-teal-700">vínculos ativos na base tratada</p>
+                    </article>
+                    <article className="border-t border-teal-950/15 py-5 sm:border-t-0 sm:pl-5">
+                      <p className="text-sm text-teal-800">Remuneração média</p>
+                      <p className="mt-1 text-3xl font-bold">{formatCurrency(summary.remuneracao_media_reais)}</p>
+                      <p className="mt-1 text-xs text-teal-700">reais, conforme o backend</p>
+                    </article>
+                    <article className="border-t border-teal-950/15 py-5 pl-4 sm:pl-5 lg:border-t-0">
+                      <p className="text-sm text-teal-800">Município com mais vínculos</p>
+                      <p className="display mt-1 truncate text-xl font-bold" title={summary.municipio_destaque
+                        ? `${summary.municipio_destaque.municipio_nome} (${summary.municipio_destaque.uf_nome})`
+                        : undefined}
+                      >
+                        {summary.municipio_destaque
+                          ? `${summary.municipio_destaque.municipio_nome} (${summary.municipio_destaque.uf_nome})`
+                          : '—'}
+                      </p>
+                      <p className="mt-1 text-xs text-teal-700">
+                        {summary.municipio_destaque
+                          ? `${formatNumber(summary.municipio_destaque.total_vinculos)} vínculos`
+                          : 'Sem dados para o recorte'}
+                      </p>
+                    </article>
+                  </section>
+
+                  <section className="grid grid-cols-1 gap-10 xl:grid-cols-2">
+                    <article className="min-w-0 space-y-4">
+                      <div className="border-t-2 border-teal-950 pt-3">
+                        <h2 className="text-xl font-semibold">Evolução mensal de admissões</h2>
+                        <p className="mt-1 text-sm text-teal-700">
+                          Total mensal no período selecionado · unidade: admissões
+                        </p>
+                      </div>
+                      {indicators.total_admissoes > 0 ? (
+                        <>
+                          <div className="flex h-56 items-end gap-1 border-b-2 border-teal-950 px-1 pt-6 sm:gap-2">
+                            {monthlyData.map(({ month, total }) => (
+                              <div
+                                key={month}
+                                className="flex h-full min-w-0 flex-1 flex-col items-center justify-end"
+                                title={total === undefined
+                                  ? `${MONTHS[month - 1]}: sem registros`
+                                  : `${MONTHS[month - 1]}: ${formatNumber(total)} admissões`}
+                              >
+                                <span className="mb-1 text-center text-[11px] font-semibold text-teal-950 sm:text-xs">
+                                  {total === undefined ? '—' : formatNumber(total)}
+                                </span>
+                                {total !== undefined && (
+                                  <div
+                                    className="w-full bg-teal-700 transition-[height]"
+                                    style={{ height: `${Math.max(4, (total / maxMonthlyTotal) * 100)}%` }}
+                                  />
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                          <div className="flex gap-1 sm:gap-2" aria-hidden="true">
+                            {monthlyData.map(({ month }) => (
+                              <span key={month} className="flex-1 text-center text-[11px] text-teal-800 sm:text-xs">
+                                {SHORT_MONTHS[month - 1]}
+                              </span>
+                            ))}
+                          </div>
+                          <p className="text-xs text-teal-700">
+                            Meses sem registros são mostrados como lacunas, conforme a série da API.
+                          </p>
+                        </>
+                      ) : (
+                        <p className="rounded-md bg-teal-950/5 p-4 text-sm text-teal-800">
+                          Sem dados mensais para este recorte.
+                        </p>
+                      )}
+                    </article>
+
+                    <article className="min-w-0 space-y-4">
+                      <div className="border-t-2 border-teal-950 pt-3">
+                        <h2 className="text-xl font-semibold">Comparação por atividade (ACT)</h2>
+                        <p className="mt-1 text-sm text-teal-700">
+                          Vínculos por categoria · unidade: vínculos · valores consultados no resumo da API
+                        </p>
+                      </div>
+                      {summary.por_act.length > 0 ? (
+                        <ul className="space-y-4">
+                          {summary.por_act.map((activity) => (
+                            <li key={activity.act_codigo}>
+                              <div className="flex items-baseline justify-between gap-3 text-sm">
+                                <span className="min-w-0 font-medium">{activity.act_nome}</span>
+                                <strong className="shrink-0">{formatNumber(activity.total_vinculos)}</strong>
+                              </div>
+                              <div
+                                className="mt-1.5 h-2 w-full bg-teal-950/10"
+                                role="img"
+                                aria-label={`${activity.act_nome}: ${formatNumber(activity.total_vinculos)} vínculos`}
+                              >
+                                <div
+                                  className="h-full bg-teal-700"
+                                  style={{ width: `${(activity.total_vinculos / maxCategoryTotal) * 100}%` }}
+                                />
+                              </div>
+                              <p className="mt-1 text-xs text-teal-700">
+                                Remuneração média: {formatCurrency(activity.remuneracao_media_reais)}
+                              </p>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="rounded-md bg-teal-950/5 p-4 text-sm text-teal-800">
+                          Nenhuma categoria possui vínculos neste recorte.
+                        </p>
+                      )}
+                    </article>
+                  </section>
+
+                  <section className="space-y-4">
+                    <div className="flex flex-wrap items-end justify-between gap-3 border-t-2 border-teal-950 pt-3">
+                      <div>
+                        <h2 className="display text-xl font-semibold text-teal-950">Agrupamentos de vínculos</h2>
+                        <p className="mt-1 text-sm text-teal-800/80">
+                          Registros agregados por município e atividade, conforme os campos retornados pela API.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={exportCsv}
+                          className="inline-flex items-center gap-2 rounded-md border border-teal-950/25 bg-white px-3 py-2 text-sm font-medium hover:border-teal-950"
+                        >
+                          <Download className="h-4 w-4" />
+                          Exportar CSV completo
+                        </button>
+                        <button
+                          type="button"
+                          onClick={exportJson}
+                          disabled={!groupedTable?.itens.length}
+                          className="inline-flex items-center gap-2 rounded-md border border-teal-950/25 bg-white px-3 py-2 text-sm font-medium hover:border-teal-950 disabled:opacity-50"
+                        >
+                          <Download className="h-4 w-4" />
+                          Exportar página JSON
+                        </button>
+                        <label className="sr-only" htmlFor="page-size">Linhas por página</label>
+                        <select
+                          id="page-size"
+                          value={pageSize}
+                          onChange={(event) => {
+                            setPageSize(Number(event.target.value));
+                            setPage(1);
+                          }}
+                          className="rounded-md border border-teal-950/25 bg-white px-2.5 py-2 text-sm"
+                        >
+                          <option value={10}>10 por página</option>
+                          <option value={25}>25 por página</option>
+                          <option value={50}>50 por página</option>
+                          <option value={100}>100 por página</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {exportError && <p role="alert" className="text-sm text-red-800">{exportError}</p>}
+                    <div className="overflow-x-auto rounded-md border border-teal-950/15 bg-white">
+                      <table className="w-full border-collapse text-left text-sm">
+                        <thead>
+                          <tr className="border-b-2 border-teal-950 bg-white text-xs font-semibold text-teal-800">
+                            {([
+                              ['municipio', 'Município'],
+                              ['uf', 'UF'],
+                              ['act', 'Atividade (ACT)'],
+                              ['vinculos', 'Vínculos'],
+                              ['remuneracao', 'Remuneração média'],
+                            ] as [SortKey, string][]).map(([key, label]) => (
+                              <th key={key} scope="col" className="whitespace-nowrap px-4 py-3">
+                                <button
+                                  type="button"
+                                  onClick={() => handleSort(key)}
+                                  aria-sort={sortKey === key ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none'}
+                                  className="font-semibold hover:text-teal-950 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700"
+                                >
+                                  {label}{sortKey === key ? (sortDirection === 'asc' ? ' ↑' : ' ↓') : ''}
+                                </button>
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-teal-950/10">
+                          {groupedTable?.itens.length ? groupedTable.itens.map((row) => (
+                            <tr key={`${row.municipio_codigo}-${row.act_codigo}`} className="hover:bg-amber-50">
+                              <td className="whitespace-nowrap px-4 py-2.5 font-medium">{row.municipio_nome}</td>
+                              <td className="whitespace-nowrap px-4 py-2.5">{row.uf_nome}</td>
+                              <td className="px-4 py-2.5">{row.act_nome}</td>
+                              <td className="whitespace-nowrap px-4 py-2.5 text-right font-semibold">{formatNumber(row.total_vinculos)}</td>
+                              <td className="whitespace-nowrap px-4 py-2.5 text-right">{formatCurrency(row.remuneracao_media_reais)}</td>
+                            </tr>
+                          )) : (
+                            <tr>
+                              <td colSpan={5} className="px-4 py-12 text-center text-teal-800">
+                                Nenhum agrupamento encontrado com os filtros atuais.
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="flex flex-col gap-3 text-sm text-teal-800 sm:flex-row sm:items-center sm:justify-between">
+                      <p>
+                        Mostrando {groupedTable?.total_grupos ? (page - 1) * pageSize + 1 : 0} a{' '}
+                        {Math.min(page * pageSize, groupedTable?.total_grupos ?? 0)} de{' '}
+                        {formatNumber(groupedTable?.total_grupos ?? 0)} grupos
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setPage((current) => Math.max(1, current - 1))}
+                          disabled={page <= 1 || dataLoading}
+                          className="inline-flex items-center gap-1 rounded-md border border-teal-950/25 bg-white px-3 py-1.5 hover:border-teal-950 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <ChevronLeft className="h-4 w-4" /> Anterior
+                        </button>
+                        <span className="px-2 font-semibold text-teal-950">Página {page} de {totalPages}</span>
+                        <button
+                          type="button"
+                          onClick={() => setPage((current) => Math.min(totalPages, current + 1))}
+                          disabled={page >= totalPages || dataLoading}
+                          className="inline-flex items-center gap-1 rounded-md border border-teal-950/25 bg-white px-3 py-1.5 hover:border-teal-950 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          Próxima <ChevronRight className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  </section>
+                </>
+              ) : null}
+            </>
+          )}
         </div>
       </main>
 
-      {/* ================================================================ */}
-      {/* PAINEL LATERAL: inspeção de um registro (21 campos)               */}
-      {/* ================================================================ */}
-      {selectedRow && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-teal-950/50" onClick={() => setSelectedRow(null)}>
-          <aside
-            onClick={(e) => e.stopPropagation()}
-            className="obs-drawer flex h-full w-full max-w-md flex-col bg-[#F8FAF9] shadow-2xl"
+      {showSchema && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-teal-950/50"
+          onClick={() => setShowSchema(false)}
+        >
+          <section
             role="dialog"
-            aria-label="Inspeção do registro"
+            aria-modal="true"
+            aria-labelledby="schema-title"
+            onClick={(event) => event.stopPropagation()}
+            className="flex h-full w-full max-w-3xl flex-col bg-[#F8FAF9] shadow-2xl"
           >
-            <div className="flex items-start justify-between gap-4 bg-teal-950 px-6 py-5 text-white">
+            <header className="flex items-start justify-between gap-4 bg-teal-950 px-6 py-5 text-white">
               <div>
-                <div className="text-sm text-amber-300">Registro #{selectedRow.Id}</div>
-                <h3 className="display mt-0.5 text-xl font-semibold leading-snug">
-                  {selectedRow.Municipio} ({selectedRow.UF})
-                </h3>
-                <div className="text-sm text-teal-200">{selectedRow.ACT}</div>
+                <p className="text-sm text-amber-300">Dicionário de dados</p>
+                <h2 id="schema-title" className="display mt-1 text-xl font-semibold">
+                  Campos da base RAIS Turismo
+                </h2>
               </div>
               <button
-                onClick={() => setSelectedRow(null)}
-                className="rounded-md p-1.5 text-teal-200 transition-colors hover:bg-teal-900 hover:text-white"
-                aria-label="Fechar"
+                type="button"
+                onClick={() => setShowSchema(false)}
+                className="rounded-md px-3 py-1.5 text-sm text-teal-100 hover:bg-teal-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300"
               >
-                <X className="h-5 w-5" />
+                Fechar
               </button>
-            </div>
-
-            <dl className="flex-1 divide-y divide-teal-950/10 overflow-y-auto px-6">
-              {SCHEMA_COLUMNS.map((col: any) => {
-                let displayValue = selectedRow[col.key];
-                if (col.key === 'Remuneracao_Dezembro') {
-                  displayValue = formatCurrency(displayValue);
-                } else if (col.key === 'Mes_Admissao') {
-                  displayValue = `${displayValue} (${MESES_NOMES[displayValue]})`;
-                } else if (col.key === 'Qtd_Horas_Contratadas') {
-                  displayValue = `${displayValue} horas/semana`;
-                } else if (col.key === 'Tempo_Emprego') {
-                  displayValue = `${displayValue} meses`;
-                }
-                return (
-                  <div key={col.key} className="grid grid-cols-5 gap-3 py-3">
-                    <dt className="col-span-2">
-                      <div className="break-words text-sm font-medium text-teal-800">{col.label}</div>
-                      <div className="text-xs text-teal-600">{col.category}</div>
-                    </dt>
-                    <dd className="col-span-3 break-words text-sm font-semibold">{displayValue}</dd>
-                  </div>
-                );
-              })}
-            </dl>
-
-            <div className="border-t border-teal-950/10 px-6 py-3.5">
-              <button
-                onClick={() => setSelectedRow(null)}
-                className="w-full rounded-md bg-teal-950 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-teal-700"
-              >
-                Fechar inspeção
-              </button>
-            </div>
-          </aside>
-        </div>
-      )}
-
-      {/* ================================================================ */}
-      {/* PAINEL LATERAL: dicionário de dados (21 colunas)                   */}
-      {/* ================================================================ */}
-      {showSchemaModal && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-teal-950/50" onClick={() => setShowSchemaModal(false)}>
-          <aside
-            onClick={(e) => e.stopPropagation()}
-            className="obs-drawer flex h-full w-full max-w-3xl flex-col bg-[#F8FAF9] shadow-2xl"
-            role="dialog"
-            aria-label="Dicionário de dados"
-          >
-            <div className="flex items-start justify-between gap-4 bg-teal-950 px-6 py-5 text-white">
-              <div>
-                <div className="text-sm text-amber-300">Dicionário de dados</div>
-                <h3 className="display mt-0.5 text-xl font-semibold leading-snug">
-                  Schema oficial: empregos formais no turismo (RAIS / MTur 2025)
-                </h3>
-              </div>
-              <button
-                onClick={() => setShowSchemaModal(false)}
-                className="rounded-md p-1.5 text-teal-200 transition-colors hover:bg-teal-900 hover:text-white"
-                aria-label="Fechar"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto px-6 py-5">
-              <p className="mb-4 max-w-2xl text-sm text-teal-800">
-                As <strong>21 colunas</strong> do portal de Dados Abertos do Ministério do Turismo: vínculos CLT e
-                estatutários ativos em 31/12 nas 8 Atividades Características do Turismo.
+            </header>
+            <div className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
+              <p className="mb-4 text-sm text-teal-800">
+                Os agrupamentos exibidos no Explorador usam os campos e agregações publicados pela API.
+                A tabela não apresenta registros individuais.
               </p>
               <div className="overflow-x-auto rounded-md border border-teal-950/15 bg-white">
                 <table className="w-full border-collapse text-left text-sm">
                   <thead>
                     <tr className="border-b-2 border-teal-950 text-xs font-semibold text-teal-800">
-                      <th className="px-3 py-2.5">#</th>
-                      <th className="px-3 py-2.5">Coluna</th>
-                      <th className="px-3 py-2.5">Tipo SQL</th>
-                      <th className="px-3 py-2.5">Dimensão</th>
-                      <th className="px-3 py-2.5">Descrição</th>
+                      <th scope="col" className="px-3 py-2.5">Campo</th>
+                      <th scope="col" className="px-3 py-2.5">Tipo</th>
+                      <th scope="col" className="px-3 py-2.5">Dimensão</th>
+                      <th scope="col" className="px-3 py-2.5">Descrição</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-teal-950/10">
-                    {SCHEMA_COLUMNS.map((col: any, idx: number) => (
-                      <tr key={col.key} className="align-top hover:bg-amber-50">
-                        <td className="px-3 py-2.5 text-teal-600">{idx + 1}</td>
-                        <td className="px-3 py-2.5 font-semibold text-teal-800">{col.key}</td>
-                        <td className="px-3 py-2.5 text-teal-700">{col.type}</td>
-                        <td className="px-3 py-2.5">{col.category}</td>
-                        <td className="px-3 py-2.5 text-teal-800">{col.desc}</td>
+                    {SCHEMA_COLUMNS.map((column: any) => (
+                      <tr key={column.key} className="align-top hover:bg-amber-50">
+                        <td className="whitespace-nowrap px-3 py-2.5 font-semibold text-teal-800">{column.key}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-teal-700">{column.type}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5">{column.category}</td>
+                        <td className="px-3 py-2.5 text-teal-800">{column.desc}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
             </div>
-
-            <div className="flex items-center justify-between gap-3 border-t border-teal-950/10 px-6 py-3.5">
-              <span className="text-xs text-teal-700">Fonte: dados.turismo.gov.br (RAIS 2025)</span>
-              <button
-                onClick={() => setShowSchemaModal(false)}
-                className="rounded-md bg-teal-950 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-teal-700"
-              >
-                Entendi
-              </button>
-            </div>
-          </aside>
+          </section>
         </div>
       )}
     </div>
