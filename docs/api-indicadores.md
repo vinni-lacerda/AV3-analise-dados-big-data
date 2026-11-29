@@ -116,7 +116,13 @@ A tabela e o CSV usam agregações por município e ACT. O contrato acompanha os
 
 ## Acesso pelo frontend
 
-Use `http://127.0.0.1:8000` como URL base da API. No Next.js, a integração pode ler essa URL de `NEXT_PUBLIC_API_URL` em `frontend/.env.local`. O backend já permite requisições de `http://localhost:3000` e `http://127.0.0.1:3000`. Para outro endereço, defina `TURISMO_ORIGENS_FRONTEND` antes de iniciar a API, com a lista de origens completas (protocolo, host e porta) separadas por vírgula.
+O painel consulta `/api/metadados`, `/api/indicadores` e `/api/resumo`; a aba de projeção consulta `/api/previsao`. Configure a URL base da API no arquivo `frontend/.env.local`:
+
+```env
+NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
+```
+
+Inicie o backend na pasta `backend/` e, em outro terminal, execute `npm run dev` na pasta `frontend/`. Se a URL da API mudar, reinicie o Next.js para carregar a nova variável. O backend já permite requisições de `http://localhost:3000` e `http://127.0.0.1:3000`. Para outra origem do frontend, defina `TURISMO_ORIGENS_FRONTEND` antes de iniciar a API, com a lista de origens completas (protocolo, host e porta) separadas por vírgula. O painel não usa dados de exemplo como fallback: se a API estiver indisponível, apresenta o erro e permite tentar novamente.
 
 ## Como conferir os resultados
 

@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { apiUrl, getApiErrorMessage, readApiResponse } from '../lib/api';
 
 interface SerieItem {
   ano: number;
@@ -25,15 +26,14 @@ interface ComparacaoItem {
 
 interface PrevisaoData {
   disponivel: boolean;
-  origem_dados?: 'csv_real' | 'mock_fallback';
+  origem_dados?: string;
   mensagem?: string;
   anos_disponiveis?: number[];
   metodo?: string;
-  horizonte_meses?: number;
   serie_observada?: SerieItem[];
   previsoes?: PrevisaoItem[];
   backtesting?: {
-    disponivel?: boolean;
+    disponivel: boolean;
     mae: number | null;
     total_meses_avaliados: number;
     comparacoes: ComparacaoItem[];
@@ -41,406 +41,272 @@ interface PrevisaoData {
   };
 }
 
-const NOMES_MESES: Record<number, string> = {
-  1: 'Jan',
-  2: 'Fev',
-  3: 'Mar',
-  4: 'Abr',
-  5: 'Mai',
-  6: 'Jun',
-  7: 'Jul',
-  8: 'Ago',
-  9: 'Set',
-  10: 'Out',
-  11: 'Nov',
-  12: 'Dez',
+const MONTH_NAMES: Record<number, string> = {
+  1: 'Jan', 2: 'Fev', 3: 'Mar', 4: 'Abr', 5: 'Mai', 6: 'Jun',
+  7: 'Jul', 8: 'Ago', 9: 'Set', 10: 'Out', 11: 'Nov', 12: 'Dez',
 };
 
-const PESOS_2024 = [5, 4, 3, 2, 2, 3, 4, 2, 2, 3, 4, 6];
-const PESOS_2025 = [6, 5, 3, 2, 3, 3, 5, 2, 3, 3, 4, 7];
-
-function formatarMesAno(mes: number, ano: number): string {
-  return `${NOMES_MESES[mes] ?? String(mes).padStart(2, '0')}/${ano}`;
+function formatMonthYear(month: number, year: number): string {
+  return `${MONTH_NAMES[month] ?? String(month).padStart(2, '0')}/${year}`;
 }
 
-function avancarMesAno(ano: number, mes: number, passos: number): { ano: number; mes: number } {
-  const totalMeses = ano * 12 + (mes - 1) + passos;
-  return {
-    ano: Math.floor(totalMeses / 12),
-    mes: (totalMeses % 12) + 1,
-  };
-}
-
-function construirFallbackLocal(): PrevisaoData {
-  const serie_observada: SerieItem[] = [
-    ...PESOS_2024.map((v, idx) => ({ ano: 2024, mes: idx + 1, total_admissoes: v })),
-    ...PESOS_2025.map((v, idx) => ({ ano: 2025, mes: idx + 1, total_admissoes: v })),
-  ];
-
-  const comparacoes: ComparacaoItem[] = PESOS_2025.map((real, idx) => {
-    const previsto = PESOS_2024[idx];
-    return {
-      ano: 2025,
-      mes: idx + 1,
-      real,
-      previsto,
-      erro_absoluto: Math.abs(real - previsto),
-    };
-  });
-
-  const mae = Number(
-    (comparacoes.reduce((acc, item) => acc + item.erro_absoluto, 0) / comparacoes.length).toFixed(2)
-  );
-
-  return {
-    disponivel: true,
-    origem_dados: 'mock_fallback',
-    metodo: 'Naive sazonal (mesmo mês do ano anterior)',
-    horizonte_meses: 3,
-    anos_disponiveis: [2024, 2025],
-    serie_observada,
-    previsoes: [],
-    backtesting: {
-      disponivel: true,
-      mae,
-      total_meses_avaliados: comparacoes.length,
-      comparacoes,
-      observacao: null,
-    },
-  };
+function formatNumber(value: number): string {
+  return new Intl.NumberFormat('pt-BR').format(value);
 }
 
 export default function ForecastSection() {
-  const [dados, setDados] = useState<PrevisaoData | null>(null);
-  const [carregando, setCarregando] = useState(true);
-  const [horizonteMeses, setHorizonteMeses] = useState<number>(3);
+  const [data, setData] = useState<PrevisaoData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [horizon, setHorizon] = useState(3);
+  const [retryVersion, setRetryVersion] = useState(0);
 
   useEffect(() => {
-    let ativo = true;
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+    setData(null);
 
-    async function carregarPrevisao() {
-      try {
-        const resposta = await fetch('/previsao_sazonal.json', { cache: 'no-store' });
-        if (!resposta.ok) {
-          throw new Error('JSON ainda não gerado');
+    fetch(apiUrl(`/api/previsao?horizonte=${horizon}`), { signal: controller.signal })
+      .then(readApiResponse<PrevisaoData>)
+      .then(setData)
+      .catch((fetchError: unknown) => {
+        if (!controller.signal.aborted) {
+          setError(getApiErrorMessage(fetchError, 'Não foi possível carregar a previsão.'));
         }
-        const texto = await resposta.text();
-        if (!texto.trim()) {
-          throw new Error('JSON vazio');
-        }
-        const json = JSON.parse(texto) as PrevisaoData;
-        if (ativo) {
-          setDados(json);
-          if (json.horizonte_meses && json.horizonte_meses >= 1 && json.horizonte_meses <= 12) {
-            setHorizonteMeses(json.horizonte_meses);
-          }
-        }
-      } catch {
-        if (ativo) {
-          setDados(construirFallbackLocal());
-        }
-      } finally {
-        if (ativo) {
-          setCarregando(false);
-        }
-      }
-    }
-
-    carregarPrevisao();
-    return () => {
-      ativo = false;
-    };
-  }, []);
-
-  const calculadoPorHorizonte = useMemo(() => {
-    if (!dados || !dados.disponivel) {
-      return null;
-    }
-
-    const serieBase =
-      dados.serie_observada && dados.serie_observada.length >= 12
-        ? [...dados.serie_observada].sort((a, b) => a.ano - b.ano || a.mes - b.mes)
-        : construirFallbackLocal().serie_observada!;
-
-    const mapaSerie = new Map<string, number>();
-    serieBase.forEach((item) => {
-      mapaSerie.set(`${item.ano}-${item.mes}`, item.total_admissoes);
-    });
-
-    const ultimoPonto = serieBase[serieBase.length - 1];
-    const previsoesDinamicas: PrevisaoItem[] = [];
-
-    for (let passo = 1; passo <= horizonteMeses; passo++) {
-      const alvo = avancarMesAno(ultimoPonto.ano, ultimoPonto.mes, passo);
-      const ref = avancarMesAno(alvo.ano, alvo.mes, -12);
-      const valorRef = mapaSerie.get(`${ref.ano}-${ref.mes}`) ?? null;
-
-      previsoesDinamicas.push({
-        ano: alvo.ano,
-        mes: alvo.mes,
-        previsto: valorRef,
-        referencia: `${String(ref.mes).padStart(2, '0')}/${ref.ano}`,
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
       });
-    }
 
-    const todasComparacoes = dados.backtesting?.comparacoes ?? [];
-    const temBacktesting = todasComparacoes.length > 0;
-    const comparacoesRecortadas = temBacktesting ? todasComparacoes.slice(-horizonteMeses) : [];
-    const maeRecortado = temBacktesting
-      ? Number(
-          (
-            comparacoesRecortadas.reduce((acc, item) => acc + item.erro_absoluto, 0) /
-            comparacoesRecortadas.length
-          ).toFixed(2)
-        )
-      : 0;
+    return () => controller.abort();
+  }, [horizon, retryVersion]);
 
-    return {
-      previsoes: previsoesDinamicas,
-      comparacoes: comparacoesRecortadas,
-      temBacktesting,
-      mae: maeRecortado,
-      totalAvaliados: comparacoesRecortadas.length,
-      observacaoBacktesting: dados.backtesting?.observacao ?? null,
-    };
-  }, [dados, horizonteMeses]);
+  const chartPoints = useMemo(() => {
+    if (!data?.disponivel) return [];
+    const observed = [...(data.serie_observada ?? [])]
+      .sort((a, b) => a.ano - b.ano || a.mes - b.mes)
+      .slice(-12)
+      .map((item) => ({
+        key: `observed-${item.ano}-${item.mes}`,
+        label: formatMonthYear(item.mes, item.ano),
+        value: item.total_admissoes,
+        kind: 'observed' as const,
+      }));
+    const projected = (data.previsoes ?? []).map((item) => ({
+      key: `forecast-${item.ano}-${item.mes}`,
+      label: formatMonthYear(item.mes, item.ano),
+      value: item.previsto,
+      kind: 'forecast' as const,
+    }));
+    return [...observed, ...projected];
+  }, [data]);
 
-  if (carregando) {
-    return (
-      <section className="space-y-4">
-        <div className="border-t-2 border-teal-950 pt-4">
-          <h2 className="text-xl font-bold text-teal-950">Previsão sazonal</h2>
-          <p className="text-sm text-teal-800/80">Carregando série histórica e estimativas...</p>
-        </div>
-      </section>
-    );
-  }
-
-  if (!dados) {
-    return null;
-  }
+  const maxChartValue = Math.max(1, ...chartPoints.map((point) => point.value ?? 0));
 
   return (
     <section className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4 border-t-2 border-teal-950 pt-4">
-        <div>
-          <h2 className="text-xl font-bold text-teal-950">Previsão sazonal</h2>
-          <p className="text-sm text-teal-800/80">
-            Estimativa de admissões em empregos formais do setor turístico.
-          </p>
-        </div>
+      <div className="border-t-2 border-teal-950 pt-4">
+        <h2 className="text-xl font-bold text-teal-950">Projeção sazonal</h2>
+        <p className="text-sm text-teal-800/80">
+          Série observada e estimativas consultadas diretamente na API da RAIS Turismo.
+        </p>
       </div>
 
-      {dados.origem_dados === 'mock_fallback' && (
-        <p role="status" className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950">
-          Os valores desta seção são simulados. Gere o relatório com a base da RAIS para consultar
-          as admissões registradas.
-        </p>
-      )}
-
-      {dados.origem_dados === 'csv_real' && (
-        <p className="text-sm text-teal-800">
-          Fonte: RAIS Turismo (MTur). A série conta admissões entre os vínculos ativos em 31 de
-          dezembro de cada ano.
-          {dados.anos_disponiveis?.includes(2025) && ' A publicação de 2025 tem cobertura parcial.'}
-        </p>
-      )}
-
-      {!dados.disponivel || !calculadoPorHorizonte ? (
-        <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
-          <p className="font-medium">{dados.mensagem}</p>
-          {dados.anos_disponiveis && dados.anos_disponiveis.length > 0 && (
-            <p className="mt-1 text-xs text-amber-800">
-              Anos encontrados na base: {dados.anos_disponiveis.join(', ')}
-            </p>
-          )}
+      {error ? (
+        <div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-5 text-red-950">
+          <p className="font-semibold">Não foi possível carregar a projeção</p>
+          <p className="mt-1 break-words text-sm">{error}</p>
+          <button
+            type="button"
+            onClick={() => setRetryVersion((version) => version + 1)}
+            className="mt-3 rounded-md bg-red-900 px-3 py-2 text-sm font-semibold text-white hover:bg-red-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-900"
+          >
+            Tentar novamente
+          </button>
         </div>
-      ) : (
+      ) : loading ? (
+        <div role="status" aria-live="polite" className="rounded-lg border border-teal-950/15 bg-white p-8 text-center">
+          <p className="font-semibold text-teal-950">Carregando série histórica e estimativas…</p>
+        </div>
+      ) : data ? (
         <>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div className="rounded-lg border border-teal-950/15 bg-white p-4">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-teal-700">
-                Método de referência
-              </p>
-              <p className="mt-1 text-sm font-semibold text-teal-950">{dados.metodo}</p>
-            </div>
+          <p className="text-sm text-teal-800">
+            Fonte: {data.origem_dados === 'csv_real' ? 'RAIS Turismo (MTur)' : data.origem_dados ?? 'API de indicadores'}.
+            {' '}Unidade: admissões por mês.
+            {data.anos_disponiveis?.length ? ` Anos disponíveis: ${data.anos_disponiveis.join(', ')}.` : ''}
+          </p>
 
-            <div className="rounded-lg border border-teal-950/15 bg-white p-4">
-              <label
-                htmlFor="horizonte-projetado-select"
-                className="block text-[11px] font-semibold uppercase tracking-wide text-teal-700"
-              >
-                Horizonte projetado
-              </label>
-              <div className="mt-1 flex items-baseline gap-2">
-                <select
-                  id="horizonte-projetado-select"
-                  value={horizonteMeses}
-                  onChange={(e) => setHorizonteMeses(Number(e.target.value))}
-                  className="cursor-pointer rounded-md border border-teal-950/20 bg-white px-2.5 py-1 text-xl font-bold text-teal-950 focus:border-teal-700 focus:outline-none"
-                >
-                  {Array.from({ length: 12 }, (_, idx) => idx + 1).map((meses) => (
-                    <option key={meses} value={meses}>
-                      {meses} {meses === 1 ? 'mês' : 'meses'}
-                    </option>
-                  ))}
-                </select>
-                <span className="text-xs text-teal-700">de 1 a 12 meses</span>
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-teal-950/15 bg-white p-4">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-teal-700">
-                Erro Absoluto Médio (MAE)
-              </p>
-              {calculadoPorHorizonte.temBacktesting ? (
-                <p className="mt-1 text-2xl font-bold text-teal-950">
-                  {calculadoPorHorizonte.mae}{' '}
-                  <span className="text-xs font-normal text-teal-700">
-                    admissões/mês ({calculadoPorHorizonte.totalAvaliados}{' '}
-                    {calculadoPorHorizonte.totalAvaliados === 1 ? 'mês' : 'meses'})
-                  </span>
-                </p>
-              ) : (
-                <p className="mt-1 text-sm font-semibold text-teal-950">
-                  Indisponível{' '}
-                  <span className="block text-xs font-normal text-teal-700">
-                    Requer histórico comparável
-                  </span>
-                </p>
-              )}
-            </div>
-          </div>
-
-          {calculadoPorHorizonte.previsoes.length > 0 && (
-            <div className="rounded-lg border border-teal-950/15 bg-white p-4">
-              <h3 className="mb-3 text-base font-semibold text-teal-950">
-                Projeção de admissões ({horizonteMeses}{' '}
-                {horizonteMeses === 1 ? 'próximo mês' : 'próximos meses'})
-              </h3>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-teal-950/15 text-xs uppercase text-teal-800">
-                      <th className="py-2 pr-4">Mês previsto</th>
-                      <th className="py-2 pr-4">Referência sazonal</th>
-                      <th className="py-2 text-right">Admissões estimadas</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-teal-950/10">
-                    {calculadoPorHorizonte.previsoes.map((item) => (
-                      <tr key={`${item.ano}-${item.mes}`}>
-                        <td className="py-2 pr-4 font-medium text-teal-950">
-                          {formatarMesAno(item.mes, item.ano)}
-                        </td>
-                        <td className="py-2 pr-4 text-teal-700">{item.referencia}</td>
-                        <td className="py-2 text-right font-semibold text-teal-950">
-                          {item.previsto?.toLocaleString('pt-BR') ?? 'Sem histórico'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {calculadoPorHorizonte.temBacktesting ? (
-            <div className="space-y-4">
-              <div className="rounded-lg border border-teal-950/15 bg-white p-4">
-                <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <h3 className="mb-1 text-base font-semibold text-teal-950">
-                      Avaliação temporal (Backtesting — Observado vs. Estimado)
-                    </h3>
-                    <p className="text-xs text-teal-700">
-                      Recorte dos últimos {calculadoPorHorizonte.totalAvaliados}{' '}
-                      {calculadoPorHorizonte.totalAvaliados === 1 ? 'mês avaliado' : 'meses avaliados'},
-                      previstos com o mesmo mês de 12 meses antes.
-                    </p>
-                  </div>
-                </div>
-                <div className="max-h-72 overflow-y-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead>
-                      <tr className="border-b border-teal-950/15 text-xs uppercase text-teal-800">
-                        <th className="py-2 pr-4">Período</th>
-                        <th className="py-2 pr-4 text-right">Realizado</th>
-                        <th className="py-2 pr-4 text-right">Estimado</th>
-                        <th className="py-2 text-right">Erro absoluto</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-teal-950/10">
-                      {calculadoPorHorizonte.comparacoes.map((comp) => (
-                        <tr key={`${comp.ano}-${comp.mes}`}>
-                          <td className="py-2 pr-4 font-medium text-teal-950">
-                            {formatarMesAno(comp.mes, comp.ano)}
-                          </td>
-                          <td className="py-2 pr-4 text-right text-teal-900">
-                            {comp.real.toLocaleString('pt-BR')}
-                          </td>
-                          <td className="py-2 pr-4 text-right text-teal-700">
-                            {comp.previsto.toLocaleString('pt-BR')}
-                          </td>
-                          <td className="py-2 text-right font-medium text-amber-800">
-                            {comp.erro_absoluto.toLocaleString('pt-BR')}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="rounded-lg border border-teal-950/15 bg-white p-4">
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-teal-700">
-                    Período e realizado
-                  </p>
-                  <p className="mt-1 text-xs leading-relaxed text-teal-950">
-                    Mês avaliado no teste e total de admissões observado no período.
-                  </p>
-                </div>
-                <div className="rounded-lg border border-teal-950/15 bg-white p-4">
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-teal-700">
-                    Estimado
-                  </p>
-                  <p className="mt-1 text-xs leading-relaxed text-teal-950">
-                    Projeção pelo mesmo mês do ano anterior (ex.: Jan/2025 estima 5 de Jan/2024).
-                  </p>
-                </div>
-                <div className="rounded-lg border border-teal-950/15 bg-white p-4">
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-teal-700">
-                    Erro absoluto
-                  </p>
-                  <p className="mt-1 text-xs leading-relaxed text-teal-950">
-                    Diferença sem sinal entre realizado e estimado (|Realizado − Estimado|).
-                  </p>
-                </div>
-                <div className="rounded-lg border border-teal-950/15 bg-white p-4">
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-teal-700">
-                    Média (MAE)
-                  </p>
-                  <p className="mt-1 text-xs leading-relaxed text-teal-950">
-                    Média dos erros absolutos no horizonte selecionado ({horizonteMeses}{' '}
-                    {horizonteMeses === 1 ? 'mês' : 'meses'}).
-                  </p>
-                </div>
-              </div>
+          {!data.disponivel ? (
+            <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+              <p className="font-medium">{data.mensagem ?? 'Projeção indisponível para o histórico atual.'}</p>
             </div>
           ) : (
-            <div className="rounded-lg border border-teal-950/15 bg-white p-4 text-sm text-teal-800">
-              <p className="font-semibold text-teal-950">
-                Avaliação temporal (Backtesting) não disponível para o recorte atual
-              </p>
-              <p className="mt-1 text-xs leading-relaxed text-teal-700">
-                {calculadoPorHorizonte.observacaoBacktesting ??
-                  'A avaliação requer pelo menos 24 meses com dados e uma comparação possível com o mesmo mês do ano anterior.'}
-              </p>
-            </div>
+            <>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <article className="rounded-lg border border-teal-950/15 bg-white p-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-teal-700">Método</p>
+                  <p className="mt-1 text-sm font-semibold text-teal-950">{data.metodo}</p>
+                </article>
+                <article className="rounded-lg border border-teal-950/15 bg-white p-4">
+                  <label htmlFor="forecast-horizon" className="block text-[11px] font-semibold uppercase tracking-wide text-teal-700">
+                    Horizonte projetado
+                  </label>
+                  <select
+                    id="forecast-horizon"
+                    value={horizon}
+                    onChange={(event) => setHorizon(Number(event.target.value))}
+                    className="mt-1 rounded-md border border-teal-950/20 bg-white px-2.5 py-1 text-lg font-bold text-teal-950 focus:border-teal-700 focus:outline-none"
+                  >
+                    {Array.from({ length: 12 }, (_, index) => index + 1).map((months) => (
+                      <option key={months} value={months}>{months} {months === 1 ? 'mês' : 'meses'}</option>
+                    ))}
+                  </select>
+                </article>
+              </div>
+
+              {chartPoints.length > 0 && (
+                <div className="rounded-lg border border-teal-950/15 bg-white p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h3 className="font-semibold text-teal-950">Observado e projetado</h3>
+                      <p className="text-xs text-teal-700">As projeções são exibidas após a série observada.</p>
+                    </div>
+                    <div className="flex flex-wrap gap-4 text-xs text-teal-800" aria-label="Legenda do gráfico">
+                      <span className="inline-flex items-center gap-2">
+                        <span className="h-3 w-3 bg-teal-700" aria-hidden="true" />
+                        Observado
+                      </span>
+                      <span className="inline-flex items-center gap-2">
+                        <span className="h-3 w-3 border-2 border-dashed border-orange-600 bg-orange-100" aria-hidden="true" />
+                        Projetado
+                      </span>
+                    </div>
+                  </div>
+                  <div className="mt-5 flex h-56 items-end gap-1 overflow-x-auto border-b-2 border-teal-950 px-1 pt-6 sm:gap-2">
+                    {chartPoints.map((point) => (
+                      <div
+                        key={point.key}
+                        className="flex h-full min-w-8 flex-1 flex-col items-center justify-end"
+                        title={`${point.label}: ${point.value === null ? 'sem histórico' : `${formatNumber(point.value)} admissões ${point.kind === 'observed' ? 'observadas' : 'projetadas'}`}`}
+                      >
+                        <span className="mb-1 text-center text-[10px] font-semibold text-teal-950">
+                          {point.value === null ? '—' : formatNumber(point.value)}
+                        </span>
+                        {point.value !== null && (
+                          <div
+                            className={`w-full ${
+                              point.kind === 'observed'
+                                ? 'bg-teal-700'
+                                : 'border-2 border-dashed border-orange-600 bg-orange-100'
+                            }`}
+                            style={{ height: `${Math.max(4, (point.value / maxChartValue) * 100)}%` }}
+                          />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-1 flex gap-1 overflow-x-auto sm:gap-2" aria-hidden="true">
+                    {chartPoints.map((point) => (
+                      <span key={point.key} className="min-w-8 flex-1 text-center text-[9px] text-teal-800">
+                        {point.label}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <article className="rounded-lg border border-teal-950/15 bg-white p-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-teal-700">Erro absoluto médio (MAE)</p>
+                  {data.backtesting?.mae !== null && data.backtesting?.mae !== undefined ? (
+                    <p className="mt-1 text-2xl font-bold text-teal-950">
+                      {formatNumber(data.backtesting.mae)}
+                      <span className="ml-2 text-xs font-normal text-teal-700">
+                        admissões/mês · {formatNumber(data.backtesting.total_meses_avaliados)} meses avaliados
+                      </span>
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-sm font-semibold text-teal-950">Indisponível: histórico comparável insuficiente.</p>
+                  )}
+                </article>
+                <article className="rounded-lg border border-teal-950/15 bg-white p-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-teal-700">Período observado</p>
+                  <p className="mt-1 text-sm text-teal-950">
+                    {data.serie_observada?.length
+                      ? `${formatMonthYear(data.serie_observada[0].mes, data.serie_observada[0].ano)} a ${formatMonthYear(
+                        data.serie_observada[data.serie_observada.length - 1].mes,
+                        data.serie_observada[data.serie_observada.length - 1].ano,
+                      )}`
+                      : 'Sem observações'}
+                  </p>
+                </article>
+              </div>
+
+              {data.previsoes && data.previsoes.length > 0 && (
+                <div className="rounded-lg border border-teal-950/15 bg-white p-4">
+                  <h3 className="mb-3 text-base font-semibold text-teal-950">Valores da projeção</h3>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead>
+                        <tr className="border-b border-teal-950/15 text-xs uppercase text-teal-800">
+                          <th className="py-2 pr-4">Mês projetado</th>
+                          <th className="py-2 pr-4">Referência sazonal</th>
+                          <th className="py-2 text-right">Admissões estimadas</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-teal-950/10">
+                        {data.previsoes.map((item) => (
+                          <tr key={`${item.ano}-${item.mes}`}>
+                            <td className="py-2 pr-4 font-medium text-teal-950">{formatMonthYear(item.mes, item.ano)}</td>
+                            <td className="py-2 pr-4 text-teal-700">{item.referencia}</td>
+                            <td className="py-2 text-right font-semibold text-teal-950">
+                              {item.previsto === null ? 'Sem histórico' : formatNumber(item.previsto)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {data.backtesting?.disponivel && data.backtesting.comparacoes.length > 0 ? (
+                <div className="rounded-lg border border-teal-950/15 bg-white p-4">
+                  <h3 className="mb-1 text-base font-semibold text-teal-950">Avaliação temporal (observado vs. estimado)</h3>
+                  <p className="mb-3 text-xs text-teal-700">Valores do backtesting retornados pelo backend.</p>
+                  <div className="max-h-72 overflow-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead>
+                        <tr className="border-b border-teal-950/15 text-xs uppercase text-teal-800">
+                          <th className="py-2 pr-4">Período</th>
+                          <th className="py-2 pr-4 text-right">Observado</th>
+                          <th className="py-2 pr-4 text-right">Projetado</th>
+                          <th className="py-2 text-right">Erro absoluto</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-teal-950/10">
+                        {data.backtesting.comparacoes.map((comparison) => (
+                          <tr key={`${comparison.ano}-${comparison.mes}`}>
+                            <td className="py-2 pr-4 font-medium text-teal-950">{formatMonthYear(comparison.mes, comparison.ano)}</td>
+                            <td className="py-2 pr-4 text-right">{formatNumber(comparison.real)}</td>
+                            <td className="py-2 pr-4 text-right text-teal-700">{formatNumber(comparison.previsto)}</td>
+                            <td className="py-2 text-right font-medium text-orange-800">{formatNumber(comparison.erro_absoluto)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : (
+                <p className="rounded-lg border border-teal-950/15 bg-white p-4 text-sm text-teal-800">
+                  {data.backtesting?.observacao ?? 'Backtesting indisponível para o histórico atual.'}
+                </p>
+              )}
+            </>
           )}
         </>
-      )}
+      ) : null}
     </section>
   );
 }
