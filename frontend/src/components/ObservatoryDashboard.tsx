@@ -277,8 +277,8 @@ export default function ObservatoryDashboard() {
   const [dataError, setDataError] = useState<string | null>(null);
   const [retryVersion, setRetryVersion] = useState(0);
   const [year, setYear] = useState<number | null>(null);
-  const [monthStart, setMonthStart] = useState(1);
-  const [monthEnd, setMonthEnd] = useState(12);
+  const [monthStart, setMonthStart] = useState<number | null>(null);
+  const [monthEnd, setMonthEnd] = useState<number | null>(null);
   const [activityCode, setActivityCode] = useState('');
   const [search, setSearch] = useState('');
   const [ufCode, setUfCode] = useState('');
@@ -320,8 +320,24 @@ export default function ObservatoryDashboard() {
     return () => controller.abort();
   }, [retryVersion]);
 
+  const filterParams = useMemo(() => {
+    if (year === null) return null;
+
+    const params = new URLSearchParams({ ano: String(year) });
+    if (monthStart !== null) params.set('mes_inicio', String(monthStart));
+    if (monthEnd !== null) params.set('mes_fim', String(monthEnd));
+    if (activityCode) params.set('act_codigo', activityCode);
+    const searchTerm = search.trim();
+    if (searchTerm) params.set('busca', searchTerm);
+    if (ufCode) params.set('uf_codigo', ufCode);
+    if (regionCode) params.set('regiao_codigo', regionCode);
+    if (sex) params.set('sexo', sex);
+    if (education) params.set('escolaridade', education);
+    return params;
+  }, [year, monthStart, monthEnd, activityCode, search, ufCode, regionCode, sex, education]);
+
   useEffect(() => {
-    if (!metadata || year === null) {
+    if (!metadata || !filterParams) {
       setIndicators(null);
       setSummary(null);
       setDataLoading(false);
@@ -329,17 +345,6 @@ export default function ObservatoryDashboard() {
     }
 
     const controller = new AbortController();
-    const filterParams = new URLSearchParams({
-      ano: String(year),
-      mes_inicio: String(monthStart),
-      mes_fim: String(monthEnd),
-    });
-    if (activityCode) filterParams.set('act_codigo', activityCode);
-    if (search.trim()) filterParams.set('busca', search.trim());
-    if (ufCode) filterParams.set('uf_codigo', ufCode);
-    if (regionCode) filterParams.set('regiao_codigo', regionCode);
-    if (sex) filterParams.set('sexo', sex);
-    if (education) filterParams.set('escolaridade', education);
     const tableParams = new URLSearchParams(filterParams);
     tableParams.set('pagina', String(page));
     tableParams.set('por_pagina', String(pageSize));
@@ -374,16 +379,13 @@ export default function ObservatoryDashboard() {
       });
 
     return () => controller.abort();
-  }, [
-    metadata, year, monthStart, monthEnd, activityCode, search, ufCode, regionCode,
-    sex, education, page, pageSize, sortKey, sortDirection, retryVersion,
-  ]);
+  }, [metadata, filterParams, page, pageSize, sortKey, sortDirection, retryVersion]);
 
   const retry = useCallback(() => setRetryVersion((version) => version + 1), []);
 
   useEffect(() => {
     setPage(1);
-  }, [year, monthStart, monthEnd, activityCode, search, ufCode, regionCode, sex, education]);
+  }, [filterParams]);
 
   const loadQuestion = async (id: QuestionId, toggle = true) => {
     if (toggle) setExpandedQuestion((current) => current === id ? null : id);
@@ -406,21 +408,11 @@ export default function ObservatoryDashboard() {
   };
 
   const exportCsv = async () => {
-    if (year === null) return;
+    if (!filterParams) return;
     setExportError(null);
-    const params = new URLSearchParams({
-      ano: String(year),
-      mes_inicio: String(monthStart),
-      mes_fim: String(monthEnd),
-      ordem: sortKey,
-      direcao: sortDirection,
-    });
-    if (activityCode) params.set('act_codigo', activityCode);
-    if (search.trim()) params.set('busca', search.trim());
-    if (ufCode) params.set('uf_codigo', ufCode);
-    if (regionCode) params.set('regiao_codigo', regionCode);
-    if (sex) params.set('sexo', sex);
-    if (education) params.set('escolaridade', education);
+    const params = new URLSearchParams(filterParams);
+    params.set('ordem', sortKey);
+    params.set('direcao', sortDirection);
 
     try {
       const response = await fetch(apiUrl(`/api/vinculos/agrupamentos.csv?${params}`));
@@ -461,8 +453,8 @@ export default function ObservatoryDashboard() {
 
   const clearFilters = () => {
     setYear(metadata?.anos[0] ?? null);
-    setMonthStart(1);
-    setMonthEnd(12);
+    setMonthStart(null);
+    setMonthEnd(null);
     setActivityCode('');
     setSearch('');
     setUfCode('');
@@ -473,26 +465,30 @@ export default function ObservatoryDashboard() {
 
   const monthlyData = useMemo(() => {
     if (!indicators) return [];
+    const { mes_inicio: firstMonth, mes_fim: lastMonth } = indicators.periodo;
     const totals = new Map(
       indicators.serie_mensal.map((item) => [item.mes, item.total_admissoes]),
     );
     return Array.from(
-      { length: monthEnd - monthStart + 1 },
+      { length: lastMonth - firstMonth + 1 },
       (_, index) => {
-        const month = monthStart + index;
+        const month = firstMonth + index;
         return { month, total: totals.get(month) };
       },
     );
-  }, [indicators, monthStart, monthEnd]);
+  }, [indicators]);
 
   const maxMonthlyTotal = Math.max(
     1,
     ...monthlyData.map((item) => item.total ?? 0),
   );
   const maxCategoryTotal = Math.max(1, ...(summary?.por_act.map((item) => item.total_vinculos) ?? []));
-  const periodLabel = year === null
-    ? 'Período não selecionado'
-    : `${MONTHS[monthStart - 1]} a ${MONTHS[monthEnd - 1]} de ${year}`;
+  let periodLabel = 'Período não selecionado';
+  if (year !== null) {
+    periodLabel = monthStart === null && monthEnd === null
+      ? `Ano inteiro (${year})`
+      : `${MONTHS[(monthStart ?? 1) - 1]} a ${MONTHS[(monthEnd ?? 12) - 1]} de ${year}`;
+  }
   const isEmpty = indicators !== null && indicators.total_admissoes === 0;
   const totalPages = Math.max(1, Math.ceil((groupedTable?.total_grupos ?? 0) / pageSize));
 
@@ -646,14 +642,18 @@ export default function ObservatoryDashboard() {
                   Mês inicial
                   <select
                     id="filter-month-start"
-                    value={monthStart}
+                    value={monthStart ?? ''}
+                    aria-describedby="month-filter-help"
                     onChange={(event) => {
-                      const nextMonth = Number(event.target.value);
+                      const nextMonth = event.target.value === '' ? null : Number(event.target.value);
                       setMonthStart(nextMonth);
-                      if (nextMonth > monthEnd) setMonthEnd(nextMonth);
+                      if (nextMonth !== null && monthEnd !== null && nextMonth > monthEnd) {
+                        setMonthEnd(nextMonth);
+                      }
                     }}
                     className="mt-1 w-full rounded-md border border-teal-800 bg-teal-900/70 px-2 py-2 text-sm text-white focus:border-amber-300 focus:outline-none focus:ring-1 focus:ring-amber-300"
                   >
+                    <option value="">Sem limite</option>
                     {MONTHS.map((month, index) => (
                       <option key={month} value={index + 1}>{month}</option>
                     ))}
@@ -663,19 +663,26 @@ export default function ObservatoryDashboard() {
                   Mês final
                   <select
                     id="filter-month-end"
-                    value={monthEnd}
+                    value={monthEnd ?? ''}
+                    aria-describedby="month-filter-help"
                     onChange={(event) => {
-                      const nextMonth = Number(event.target.value);
+                      const nextMonth = event.target.value === '' ? null : Number(event.target.value);
                       setMonthEnd(nextMonth);
-                      if (nextMonth < monthStart) setMonthStart(nextMonth);
+                      if (nextMonth !== null && monthStart !== null && nextMonth < monthStart) {
+                        setMonthStart(nextMonth);
+                      }
                     }}
                     className="mt-1 w-full rounded-md border border-teal-800 bg-teal-900/70 px-2 py-2 text-sm text-white focus:border-amber-300 focus:outline-none focus:ring-1 focus:ring-amber-300"
                   >
+                    <option value="">Sem limite</option>
                     {MONTHS.map((month, index) => (
                       <option key={month} value={index + 1}>{month}</option>
                     ))}
                   </select>
                 </label>
+                <p id="month-filter-help" className="col-span-2 text-xs text-teal-200">
+                  Para incluir vínculos sem mês de admissão informado, deixe os dois meses sem limite.
+                </p>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
