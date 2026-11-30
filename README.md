@@ -128,7 +128,7 @@ O projeto React está em `frontend/` e utiliza Next.js:
 ```
 ### ⚙️ Como executar o ETL e a análise de dados (Backend)
 
-1. **Baixar a base oficial:** acesse o [Portal de Dados Abertos do Ministério do Turismo](https://dados.turismo.gov.br/dataset/empregos-formais-no-turismo/resource/5bf8cead-e5e6-4391-8d37-c16f61a4ca90) e baixe o arquivo CSV da RAIS Turismo 2025 (`RAIS_Turismo_2025.csv`).
+1. **Baixar a base oficial:** extraia o arquivo `RAIS_Turismo_2025.csv` do ZIP publicado no Portal de Dados Abertos do Ministério do Turismo. [RAIS Turismo 2025](https://dados.turismo.gov.br/pt_PT/dataset/empregos-formais-no-turismo/resource/8aeb5b44-91e4-4762-8f1b-4285e6f44182)
 
 2. **Posicionar o arquivo:** salve o arquivo baixado dentro da pasta `dados/` na raiz do projeto com o nome `dados/RAIS_Turismo_2025.csv` (ou informe o caminho completo como argumento ao rodar o script).
 
@@ -155,6 +155,24 @@ O projeto React está em `frontend/` e utiliza Next.js:
 
 - **Banco SQLite gerado:** `dados/turismo.db` (ignorado no versionamento via `.gitignore`).
 - **Relatório JSON gerado:** `docs/indicadores_turismo_2025.json` (contém a validação de integridade e os resultados das 8 perguntas do MVP).
+
+### Projeção sazonal de admissões no turismo
+
+A previsão usa a mesma base SQLite dos indicadores de emprego formal. A série mensal conta admissões nos vínculos da RAIS Turismo que estavam ativos em 31 de dezembro do respectivo ano. Registros sem mês de admissão válido ficam fora da série. O MTur classifica a publicação de 2024 como consolidada e a de 2025 como parcial, o que pode afetar a comparação entre os anos. [Metadados da RAIS Turismo](https://dados.turismo.gov.br/pt_PT/dataset/empregos-formais-no-turismo)
+
+O método projeta, por padrão, os próximos três meses repetindo o valor observado no mesmo mês do ano anterior. Na avaliação temporal, cada mês realizado é comparado com o valor de 12 meses antes. O erro absoluto médio (MAE) é a média dos erros absolutos dos pares disponíveis, em admissões por mês. Meses sem referência ficam sem estimativa e sem comparação. Com dados de um único ano, é possível projetar os meses com referência sazonal e o MAE fica indisponível.
+
+Para reproduzir a avaliação de 2025, extraia os CSVs oficiais de 2024 e 2025 em `dados/`. Carregue ambos em um SQLite exclusivo para a avaliação, em separado do banco usado para os indicadores de 2025. Execute a partir de `backend/` após instalar as dependências. [RAIS Turismo 2024](https://dados.turismo.gov.br/pt_PT/dataset/empregos-formais-no-turismo/resource/5bf8cead-e5e6-4391-8d37-c16f61a4ca90)
+
+```bash
+uv run python etl.py ../dados/RAIS_Turismo_2024.csv ../dados/turismo_previsao.db
+uv run python etl.py ../dados/RAIS_Turismo_2025.csv ../dados/turismo_previsao.db
+uv run python analise.py ../dados/turismo_previsao.db
+```
+
+O comando da análise regrava o relatório de indicadores e o JSON da aba **Previsão sazonal**. A avaliação dos 12 meses de 2025, usando como referência os mesmos meses de 2024, teve MAE de **3.281,67 admissões por mês**. O painel exibe o MAE do recorte avaliado selecionado, que pode conter menos de 12 meses. [Série observada, avaliação e projeção em JSON](frontend/public/previsao_sazonal.json)
+
+Use a projeção como referência inicial para planejar períodos de recrutamento e verifique se mudanças de cobertura ou de atividade podem explicar diferenças entre os anos.
 
 ### ▶️ Como executar o frontend
 

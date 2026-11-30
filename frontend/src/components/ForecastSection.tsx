@@ -34,7 +34,7 @@ interface PrevisaoData {
   previsoes?: PrevisaoItem[];
   backtesting?: {
     disponivel?: boolean;
-    mae: number;
+    mae: number | null;
     total_meses_avaliados: number;
     comparacoes: ComparacaoItem[];
     observacao?: string | null;
@@ -231,6 +231,21 @@ export default function ForecastSection() {
         </div>
       </div>
 
+      {dados.origem_dados === 'mock_fallback' && (
+        <p role="status" className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950">
+          Os valores desta seção são simulados. Gere o relatório com a base da RAIS para consultar
+          as admissões registradas.
+        </p>
+      )}
+
+      {dados.origem_dados === 'csv_real' && (
+        <p className="text-sm text-teal-800">
+          Fonte: RAIS Turismo (MTur). A série conta admissões entre os vínculos ativos em 31 de
+          dezembro de cada ano.
+          {dados.anos_disponiveis?.includes(2025) && ' A publicação de 2025 tem cobertura parcial.'}
+        </p>
+      )}
+
       {!dados.disponivel || !calculadoPorHorizonte ? (
         <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
           <p className="font-medium">{dados.mensagem}</p>
@@ -344,17 +359,6 @@ export default function ForecastSection() {
                       previstos com o mesmo mês de 12 meses antes.
                     </p>
                   </div>
-
-                  {dados.origem_dados === 'mock_fallback' && (
-                    <div
-                      role="status"
-                      className="max-w-sm rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950"
-                    >
-                      <span className="font-semibold">Valores simulados:</span> sem arquivo de
-                      previsão preenchido; os números em &ldquo;Realizado&rdquo; são exemplos
-                      simulados.
-                    </div>
-                  )}
                 </div>
                 <div className="max-h-72 overflow-y-auto">
                   <table className="w-full text-left text-sm">

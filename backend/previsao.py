@@ -89,9 +89,6 @@ def executar_backtesting(serie: list[dict[str, int]]) -> list[dict[str, Any]]:
     Avalia o modelo naive sazonal em ordem estritamente temporal:
     compara apenas meses que têm uma observação no mesmo mês do ano anterior.
     """
-    if len(serie) < 24:
-        return []
-
     mapa_valores = {(item["ano"], item["mes"]): item["total_admissoes"] for item in serie}
     comparacoes: list[dict[str, Any]] = []
     for atual in serie:
@@ -112,10 +109,10 @@ def executar_backtesting(serie: list[dict[str, int]]) -> list[dict[str, Any]]:
     return comparacoes
 
 
-def calcular_mae(comparacoes: list[dict[str, Any]]) -> float:
+def calcular_mae(comparacoes: list[dict[str, Any]]) -> float | None:
     """Calcula o Erro Absoluto Médio (MAE) em número de admissões."""
     if not comparacoes:
-        return 0.0
+        return None
     total_erro = sum(int(item["erro_absoluto"]) for item in comparacoes)
     return round(total_erro / len(comparacoes), 2)
 
@@ -161,8 +158,8 @@ def montar_resultado_previsao(
         None
         if comparacoes
         else (
-            "A avaliação requer pelo menos 24 meses com dados e uma comparação possível "
-            "com o mesmo mês do ano anterior."
+            "A avaliação requer pelo menos um mês observado com dados para o mesmo mês "
+            "do ano anterior."
         )
     )
 
